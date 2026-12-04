@@ -12,6 +12,9 @@ for arg in "$@"; do
 		# (see docs/ocr-sansar-surya.md). Never set in the Dockerfiles, so the
 		# public site never shows it. An existing SANSAR_SERVER_URL wins.
 		--sansar) export SANSAR_SERVER_URL="${SANSAR_SERVER_URL:-http://127.0.0.1:8080/v1}" ;;
+		# Local-only MITRA Sanskrit OCR option, same idea: needs ./mitra_server.sh
+		# (or your own llama-server) running first. An existing MITRA_SERVER_URL wins.
+		--mitra) export MITRA_SERVER_URL="${MITRA_SERVER_URL:-http://127.0.0.1:8081/v1}" ;;
 	esac
 done
 

@@ -7,6 +7,13 @@ launch:
 launch-sansar:
 	./launch.sh --sansar
 
+# local MITRA Sanskrit OCR: run `make mitra-server` in one terminal, `make launch-mitra` in another
+mitra-server:
+	./mitra_server.sh
+
+launch-mitra:
+	./launch.sh --mitra
+
 launch-vm:
 	./launch.sh --vm-host
 

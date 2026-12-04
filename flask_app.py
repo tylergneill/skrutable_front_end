@@ -16,7 +16,8 @@ from werkzeug.utils import secure_filename
 from werkzeug.exceptions import BadGateway, RequestEntityTooLarge
 
 from ocr_service import run_google_ocr, run_sarvam_ocr, stream_sarvam_ocr, run_surya_ocr, stream_surya_ocr, \
-	run_sansar_ocr, stream_sansar_ocr, sansar_available, DATALAB_MODES, DATALAB_DEFAULT_MODE
+	run_sansar_ocr, stream_sansar_ocr, sansar_available, DATALAB_MODES, DATALAB_DEFAULT_MODE, \
+	run_mitra_ocr, stream_mitra_ocr, mitra_available
 
 if os.environ.get('SKRUTABLE_DEBUG_TIMING'):
 	import skrutable.utils as _skrutable_utils
@@ -720,16 +721,18 @@ def _page_numbering_from_form():
 	return start, step
 
 # OCR providers offered on /ocr. "google" and "sarvam" are hosted APIs with the user's own key;
-# "surya" is Datalab's hosted API (also the user's own key); "sansar" is a self-hosted model
-# behind SANSAR_SERVER_URL (no key, and only offered when that variable is set).
-OCR_PROVIDERS = ("google", "sarvam", "surya", "sansar")
-OCR_KEYLESS_PROVIDERS = {"sansar"}
+# "surya" is Datalab's hosted API (also the user's own key); "sansar" and "mitra" are
+# self-hosted models behind SANSAR_SERVER_URL / MITRA_SERVER_URL (no key, and each is only
+# offered when its variable is set, i.e. on a local install started with --sansar / --mitra).
+OCR_PROVIDERS = ("google", "sarvam", "surya", "sansar", "mitra")
+OCR_KEYLESS_PROVIDERS = {"sansar", "mitra"}
 # Tag used in download filenames, e.g. mybook-skrutable-sarvam-vision-ocr.txt
 OCR_PROVIDER_TAGS = {
 	"google": "cloud-vision",
 	"sarvam": "sarvam-vision",
 	"surya": "surya-datalab",
 	"sansar": "sansar-ocr-2b",
+	"mitra": "mitra-sanskrit",
 }
 OCR_QUOTA_MESSAGES = {
 	"sarvam": "Your Sarvam API key has no credits remaining. Add credits at dashboard.sarvam.ai.",
@@ -755,6 +758,8 @@ def _ocr_options_from_form(default_provider="google"):
 		return opts, f"Unknown OCR provider: {provider}"
 	if provider == "sansar" and not sansar_available():
 		return opts, "Sansar OCR is not set up on this server."
+	if provider == "mitra" and not mitra_available():
+		return opts, "MITRA OCR is not set up on this server."
 	if opts["datalab_mode"] not in DATALAB_MODES:
 		return opts, f"Unknown Datalab mode: {opts['datalab_mode']}"
 	if not opts["pdf_file"]:
@@ -775,6 +780,9 @@ def _stream_ocr_chunks(opts, pdf_path, start_page=1):
 			opts["filter_headers_footers"], start_page, mode=opts["datalab_mode"], **numbering)
 	if provider == "sansar":
 		return stream_sansar_ocr(pdf_path, opts["include_page_numbers"], start_page, **numbering)
+	if provider == "mitra":
+		return stream_mitra_ocr(pdf_path, opts["include_page_numbers"], opts["filter_headers_footers"],
+			start_page, **numbering)
 	raise ValueError(f"OCR provider {provider} has no streaming mode")
 
 def _inr_to_usd():
@@ -790,7 +798,7 @@ def _inr_to_usd():
 def ocr():
 	if request.method == "GET":
 		return render_template("ocr.html", max_size=MAX_CONTENT_LENGTH_MB,
-			sansar_available=sansar_available(), datalab_modes=DATALAB_MODES,
+			sansar_available=sansar_available(), mitra_available=mitra_available(), datalab_modes=DATALAB_MODES,
 			datalab_default_mode=DATALAB_DEFAULT_MODE)
 
 	start_time = _log_ocr_request_stats()
@@ -816,6 +824,9 @@ def ocr():
 					opts["filter_headers_footers"], mode=opts["datalab_mode"], **numbering)
 			elif provider == "sansar":
 				ocr_text, page_count = run_sansar_ocr(pdf_path, opts["include_page_numbers"], **numbering)
+			elif provider == "mitra":
+				ocr_text, page_count = run_mitra_ocr(pdf_path, opts["include_page_numbers"],
+					opts["filter_headers_footers"], **numbering)
 			else:
 				ocr_text, page_count = run_google_ocr(pdf_path, opts["api_key"], opts["include_page_numbers"],
 					**numbering)
@@ -855,9 +866,9 @@ def ocr():
 
 @app.route("/ocr/stream", methods=["POST"])
 def ocr_stream():
-	"""Streaming SSE endpoint for the chunked providers (Sarvam, Surya, Sansar).
+	"""Streaming SSE endpoint for the chunked providers (Sarvam, Surya, Sansar, MITRA).
 
-	Yields one event per chunk (10 pages for Sarvam and Surya, 1 page for Sansar).
+	Yields one event per chunk (10 pages for Sarvam and Surya, 1 page for Sansar and MITRA).
 	Requests without ocr_provider are treated as Sarvam, as before.
 	"""
 	import json as _json

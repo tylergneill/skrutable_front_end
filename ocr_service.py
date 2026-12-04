@@ -439,7 +439,6 @@ SANSAR_PROMPT = ("Transcribe all the text printed on this page exactly as printe
                  "Output only the text.")
 SANSAR_MAX_PIXELS = 1_800_000
 SANSAR_MAX_NEW_TOKENS = 3072
-SANSAR_PAGES_PER_CHUNK = 1   # one page per streamed event: local inference is slow per page
 
 
 def sansar_server_url() -> str:
@@ -516,39 +515,53 @@ def _looks_looped(text: str, threshold: float = 0.3) -> bool:
     return len(lines) > 10 and 1 - len(set(lines)) / len(lines) > threshold
 
 
-def _sansar_transcribe(image, page_number: int) -> str:
-    """Send one prepared page to the Sansar server and return its text (NFC, lines joined by \\n)."""
-    base_url = sansar_server_url()
+def _local_chat_ocr(base_url: str, model: str, image, prompt: str, max_tokens: int,
+                    timeout: float, label: str, extra_body: dict = None) -> tuple:
+    """Send one page image + prompt to an OpenAI-compatible /chat/completions endpoint.
+
+    Shared by the self-hosted models (Sansar, MITRA): both run behind llama-server or vLLM
+    and take the same request shape, only the prompt and image preparation differ.
+    `image` is a PIL image already prepared for the model. Returns (content, finish_reason).
+    `label` names the model in error messages ("Sansar", "MITRA").
+    """
     buf = io.BytesIO()
-    _sansar_prepare_page(image).save(buf, format="PNG")
+    image.save(buf, format="PNG")
     data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
     body = {
-        "model": os.getenv("SANSAR_MODEL", "sansar-ocr-2b"),  # llama-server ignores it; vLLM needs the served name
+        "model": model,                   # llama-server ignores it; vLLM needs the served name
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": data_url}},
-            {"type": "text", "text": SANSAR_PROMPT},
+            {"type": "text", "text": prompt},
         ]}],
-        "temperature": 0,                 # greedy decoding, as on the model card
-        "max_tokens": SANSAR_MAX_NEW_TOKENS,
+        "temperature": 0,                 # greedy decoding, as both model cards do
+        "max_tokens": max_tokens,
+    }
+    body.update(extra_body or {})
+    try:
+        r = requests.post(f"{base_url}/chat/completions", json=body, timeout=timeout)
+    except requests.ConnectionError:
+        raise RuntimeError(f"Could not reach the {label} server at {base_url}. Is it running?") from None
+    if not r.ok:
+        raise RuntimeError(f"{label} server HTTP {r.status_code}: {r.text[:300]}")
+    choice = r.json()["choices"][0]
+    return choice["message"].get("content") or "", choice.get("finish_reason")
+
+
+def _sansar_transcribe(image, page_number: int) -> str:
+    """Send one prepared page to the Sansar server and return its text (NFC, lines joined by \\n)."""
+    text, finish_reason = _local_chat_ocr(
+        sansar_server_url(), os.getenv("SANSAR_MODEL", "sansar-ocr-2b"), _sansar_prepare_page(image),
+        SANSAR_PROMPT, SANSAR_MAX_NEW_TOKENS, float(os.getenv("SANSAR_TIMEOUT", "600")), "Sansar",
         # Qwen3.5 chat template: thinking off, matching training. llama-server honours this
         # only when started with --jinja; vLLM honours it by default.
-        "chat_template_kwargs": {"enable_thinking": False},
-    }
-    try:
-        r = requests.post(f"{base_url}/chat/completions", json=body,
-                          timeout=float(os.getenv("SANSAR_TIMEOUT", "600")))
-    except requests.ConnectionError:
-        raise RuntimeError(f"Could not reach the Sansar server at {base_url}. Is it running?") from None
-    if not r.ok:
-        raise RuntimeError(f"Sansar server HTTP {r.status_code}: {r.text[:300]}")
-    choice = r.json()["choices"][0]
-    text = choice["message"].get("content") or ""
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
     # In case a server applies the template with thinking on anyway, drop the (empty) think block.
     text = re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.S)
     text = unicodedata.normalize("NFC", text.strip())
     # The two failure modes VLMs have and GCV/Sarvam don't. We only log them, so the
     # output stays plain OCR text; a later diff against GCV/Sarvam will show the damage.
-    if choice.get("finish_reason") == "length":
+    if finish_reason == "length":
         logger.warning("Sansar: page %d hit max_tokens (possible repetition loop)", page_number)
     elif _looks_looped(text):
         logger.warning("Sansar: page %d has many repeated lines (possible loop)", page_number)
@@ -556,6 +569,23 @@ def _sansar_transcribe(image, page_number: int) -> str:
 
 
 # --- whole PDF -----------------------------------------------------------------------
+
+def _stream_local_pages(pdf_path: Path, transcribe, dpi: int, include_page_numbers: bool, start_page: int,
+                        page_number_start: int, page_number_step: int):
+    """Generator shared by the self-hosted models: one page per yielded chunk.
+
+    Yields (page_index, total_pages, [page_text]), the same (chunk_index, total_chunks,
+    chunk_texts) contract as stream_sarvam_ocr, with one page per chunk so the browser's
+    progress bar moves page by page. `transcribe(image, page_number)` returns one page's text.
+    """
+    total_pages = len(PdfReader(str(pdf_path)).pages)
+    first = max(start_page, 1) - 1
+    for n, image in enumerate(_render_pdf_pages(pdf_path, first, total_pages, dpi), start=first + 1):
+        page_text = transcribe(image, n)
+        if include_page_numbers:
+            page_text = f"\n=== {page_label(n, page_number_start, page_number_step)} ===\n{page_text}"
+        yield n, total_pages, [page_text]
+
 
 def stream_sansar_ocr(pdf_path: Path, include_page_numbers: bool = True, start_page: int = 1,
                       page_number_start: int = 1, page_number_step: int = 1):
@@ -567,20 +597,8 @@ def stream_sansar_ocr(pdf_path: Path, include_page_numbers: bool = True, start_p
     """
     if not sansar_available():
         raise RuntimeError("Sansar OCR is not configured on this server (SANSAR_SERVER_URL is unset)")
-    dpi = int(os.getenv("SANSAR_RENDER_DPI", "200"))
-    total_pages = len(PdfReader(str(pdf_path)).pages)
-    size = SANSAR_PAGES_PER_CHUNK
-    total_chunks = (total_pages + size - 1) // size
-    first = max(start_page, 1) - 1
-    for chunk_start in range(first, total_pages, size):
-        chunk_end = min(chunk_start + size, total_pages)
-        texts = []
-        for n, image in enumerate(_render_pdf_pages(pdf_path, chunk_start, chunk_end, dpi), start=chunk_start + 1):
-            page_text = _sansar_transcribe(image, n)
-            if include_page_numbers:
-                page_text = f"\n=== {page_label(n, page_number_start, page_number_step)} ===\n{page_text}"
-            texts.append(page_text)
-        yield chunk_start // size + 1, total_chunks, texts
+    yield from _stream_local_pages(pdf_path, _sansar_transcribe, int(os.getenv("SANSAR_RENDER_DPI", "200")),
+                                   include_page_numbers, start_page, page_number_start, page_number_step)
 
 
 def run_sansar_ocr(pdf_path: Path, include_page_numbers: bool = True,
@@ -589,5 +607,194 @@ def run_sansar_ocr(pdf_path: Path, include_page_numbers: bool = True,
     all_texts = []
     for _, _, chunk_texts in stream_sansar_ocr(pdf_path, include_page_numbers,
                                                page_number_start=page_number_start, page_number_step=page_number_step):
+        all_texts.extend(chunk_texts)
+    return "\n".join(all_texts), len(all_texts)
+
+
+# =====================================================================================
+# MITRA Sanskrit OCR, via a self-hosted OpenAI-compatible server
+# =====================================================================================
+#
+# mitra-sanskrit-ocr (huggingface.co/buddhist-nlp/mitra-sanskrit-ocr, Dharmamitra, Dec 2026)
+# is a fine-tune of Datalab's Surya-OCR-2 (~0.7B) on ~37k printed Sanskrit pages. Its card
+# says prompt and output format are unchanged from Surya-OCR-2, so we send Surya-OCR-2's
+# full-page prompt and parse Surya's full-page HTML. Like Sansar it runs on a machine you
+# control: llama.cpp's `llama-server` with the GGUF + mmproj files (Mac), or vLLM (GPU).
+# See docs/ocr-sansar-surya.md. Local-only by design: MITRA_SERVER_URL is never set in
+# the Dockerfiles, and without it the option is hidden.
+#
+# Output is a sequence of top-level layout blocks, one per region of the page:
+#     <div data-bbox="x0 y0 x1 y1" data-label="Text"><p>...</p></div>
+# Labels include Text, Section-Header, Page-Header, Page-Footer, Footnote, Table, Image.
+# Because the labels are there, the "filter headers and footers" option works here too.
+#
+# Weights licence: modified AI Pubs OpenRAIL-M (same as Surya-OCR-2), with use-based
+# restrictions; commercial use is restricted. Not endorsed by Datalab (model card).
+
+# Surya-OCR-2's full-page OCR prompt, verbatim from surya-ocr 0.22.1 (the client version
+# the MITRA card was tested with). The wording is the model's training-time contract.
+MITRA_PROMPT = ("OCR this image to HTML. Each block is a div with data-label and data-bbox "
+                "(x0 y0 x1 y1, normalized 0-1000).")
+# The card suggests a token cap against repetition on damaged pages (it names 4096);
+# a dense page of Devanagari plus HTML tags can need more, so 6144 by default.
+MITRA_MAX_TOKENS = int(os.getenv("MITRA_MAX_TOKENS", "6144"))
+# Surya renders pages for recognition at 192 dpi and sends at most 3072 x 2048 pixels,
+# with sides snapped to 28 px (the vision encoder's patch-merge grid).
+MITRA_MAX_PIXELS = 3072 * 2048
+MITRA_GRID = 28
+# Labels whose blocks carry no text worth keeping, and the ones the header/footer filter
+# drops (the same three types the Surya/Datalab option drops).
+MITRA_SKIP_LABELS = {"Image", "Figure", "Diagram", "Blank-Page"}
+MITRA_HEADER_FOOTER_LABELS = {"Page-Header", "Page-Footer", "Footnote"}
+
+
+def mitra_server_url() -> str:
+    """Base URL of the MITRA server, e.g. http://127.0.0.1:8081/v1, or "" when not configured."""
+    return os.getenv("MITRA_SERVER_URL", "").strip().rstrip("/")
+
+
+def mitra_available() -> bool:
+    return bool(mitra_server_url())
+
+
+def _mitra_prepare_page(im):
+    """Fit a rendered page to the model's pixel budget, sides multiples of 28 px.
+
+    Same goal as surya-ocr's own client: shrink only when over 3072 x 2048 pixels, keep the
+    aspect ratio, and snap both sides to the 28 px grid so no patch is padded. At 192 dpi an
+    A4 or octavo page is already under the budget, so normally only the snap happens.
+    llama-server then turns it into at most --image-max-tokens image tokens (6144 suggested).
+    """
+    from PIL import Image
+    im = im.convert("RGB")
+    w, h = im.size
+    s = min(1.0, math.sqrt(MITRA_MAX_PIXELS / (w * h)))
+    nw = max(MITRA_GRID, round(w * s / MITRA_GRID) * MITRA_GRID)
+    nh = max(MITRA_GRID, round(h * s / MITRA_GRID) * MITRA_GRID)
+    while nw * nh > MITRA_MAX_PIXELS:       # rounding up can overshoot by a row or column
+        if nw / nh > w / h:
+            nw -= MITRA_GRID
+        else:
+            nh -= MITRA_GRID
+    if (nw, nh) != (w, h):
+        im = im.resize((nw, nh), Image.LANCZOS)
+    return im
+
+
+class _SuryaPageParser(HTMLParser):
+    """Split Surya's full-page HTML into (label, text) blocks.
+
+    Each top-level <div data-label=...> is one block. Inside it, block-level tags become
+    line breaks and table cells are joined with ' | ' (the row format used for Sarvam and
+    Datalab tables). Nested divs are tracked by depth so only top-level ones start a block.
+    Text outside any block (should not happen) is kept under the label "Text".
+    """
+    _BREAK_TAGS = _HtmlToText._BREAK_TAGS
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks = []        # list of [label, [text parts]]
+        self.depth = 0          # div nesting depth; 0 = between blocks
+        self._cell = 0          # cell index within the current table row
+
+    def _parts(self):
+        if self.depth == 0 or not self.blocks:
+            self.blocks.append(["Text", []])
+        return self.blocks[-1][1]
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "div":
+            if self.depth == 0:
+                self.blocks.append([dict(attrs).get("data-label") or "Text", []])
+                self.depth = 1
+                return
+            self.depth += 1
+        if tag == "tr":
+            self._cell = 0
+        if tag in ("td", "th"):
+            if self._cell:
+                self._parts().append(" | ")
+            self._cell += 1
+        elif tag in self._BREAK_TAGS:
+            self._parts().append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == "div":
+            self.depth = max(0, self.depth - 1)
+            if self.depth == 0:
+                return
+        if tag in self._BREAK_TAGS:
+            self._parts().append("\n")
+
+    def handle_data(self, data):
+        self._parts().append(data)
+
+
+# Chat end markers some servers leave in the text (llama-server with --special).
+_MITRA_END_MARKERS = re.compile(r"(<\|im_end\|>|<\|endoftext\|>)\s*$")
+
+
+def _mitra_html_to_text(raw: str, filter_headers_footers: bool) -> str:
+    """Surya full-page HTML -> plain text, one line per printed line, NFC.
+
+    Drops image-type blocks always, and header/footer/footnote blocks when asked.
+    Within a block, whitespace runs inside a line collapse to one space (HTML semantics),
+    and empty lines go.
+    """
+    raw = _MITRA_END_MARKERS.sub("", raw.strip())
+    raw = re.sub(r"^```[a-zA-Z]*\n|\n```$", "", raw)        # in case the server adds a code fence
+    parser = _SuryaPageParser()
+    parser.feed(raw)
+    parser.close()
+    dropped = MITRA_SKIP_LABELS | (MITRA_HEADER_FOOTER_LABELS if filter_headers_footers else set())
+    lines = []
+    for label, parts in parser.blocks:
+        if label in dropped:
+            continue
+        for line in "".join(parts).split("\n"):
+            line = " ".join(line.split())
+            if line:
+                lines.append(line)
+    return unicodedata.normalize("NFC", "\n".join(lines))
+
+
+def _mitra_transcribe(image, page_number: int, filter_headers_footers: bool) -> str:
+    """Send one page to the MITRA server and return its text."""
+    raw, finish_reason = _local_chat_ocr(
+        mitra_server_url(), os.getenv("MITRA_MODEL", "datalab-to/surya-ocr-2"), _mitra_prepare_page(image),
+        MITRA_PROMPT, MITRA_MAX_TOKENS, float(os.getenv("MITRA_TIMEOUT", "600")), "MITRA",
+    )
+    # The card's two warnings: on damaged pages the model can repeat text until the cap,
+    # or drop lines it can't read. We log the first; the second only a diff will show.
+    if finish_reason == "length":
+        logger.warning("MITRA: page %d hit max_tokens (%d); text may be cut or looped", page_number, MITRA_MAX_TOKENS)
+    text = _mitra_html_to_text(raw, filter_headers_footers)
+    if finish_reason != "length" and _looks_looped(text):
+        logger.warning("MITRA: page %d has many repeated lines (possible loop)", page_number)
+    return text
+
+
+def stream_mitra_ocr(pdf_path: Path, include_page_numbers: bool = True, filter_headers_footers: bool = True,
+                     start_page: int = 1, page_number_start: int = 1, page_number_step: int = 1):
+    """Generator: yields (page_index, total_pages, [page_text]), one page at a time.
+
+    No API key: the server is whatever MITRA_SERVER_URL points to.
+    """
+    if not mitra_available():
+        raise RuntimeError("MITRA OCR is not configured on this server (MITRA_SERVER_URL is unset)")
+
+    def transcribe(image, n):
+        return _mitra_transcribe(image, n, filter_headers_footers)
+
+    yield from _stream_local_pages(pdf_path, transcribe, int(os.getenv("MITRA_RENDER_DPI", "192")),
+                                   include_page_numbers, start_page, page_number_start, page_number_step)
+
+
+def run_mitra_ocr(pdf_path: Path, include_page_numbers: bool = True, filter_headers_footers: bool = True,
+                  page_number_start: int = 1, page_number_step: int = 1) -> tuple:
+    """OCR a PDF with the local MITRA server, return (text, page_count)."""
+    all_texts = []
+    for _, _, chunk_texts in stream_mitra_ocr(pdf_path, include_page_numbers, filter_headers_footers,
+                                              page_number_start=page_number_start, page_number_step=page_number_step):
         all_texts.extend(chunk_texts)
     return "\n".join(all_texts), len(all_texts)

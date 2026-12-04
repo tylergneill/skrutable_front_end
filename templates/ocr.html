@@ -48,12 +48,15 @@
     <br>
 
     <h3>provider</h3>
-    <div class="input-toggle" id="providerToggle" style="max-width: {{ 720 if sansar_available else 540 }}px; margin-bottom: 1rem;">
+    <div class="input-toggle" id="providerToggle" style="max-width: {{ 540 + 180 * ((1 if sansar_available else 0) + (1 if mitra_available else 0)) }}px; margin-bottom: 1rem;">
       <button type="button" id="providerGoogle" class="toggle-btn active" onclick="setProvider('google')">Google Cloud Vision</button>
       <button type="button" id="providerSarvam" class="toggle-btn" onclick="setProvider('sarvam')">Sarvam Vision</button>
       <button type="button" id="providerSurya" class="toggle-btn" onclick="setProvider('surya')">Surya (Datalab)</button>
       {% if sansar_available %}
       <button type="button" id="providerSansar" class="toggle-btn" onclick="setProvider('sansar')">Sansar OCR 2B</button>
+      {% endif %}
+      {% if mitra_available %}
+      <button type="button" id="providerMitra" class="toggle-btn" onclick="setProvider('mitra')">MITRA (local)</button>
       {% endif %}
     </div>
     <input type="hidden" name="ocr_provider" id="ocr_provider_input" value="google">
@@ -99,6 +102,17 @@
     </div>
     {% endif %}
 
+    <!-- MITRA: Dharmamitra's Surya-OCR-2 fine-tune, run on a local llama-server
+         (MITRA_SERVER_URL). Only rendered when that server is configured; no key needed. -->
+    {% if mitra_available %}
+    <div id="mitraKeySection" style="display:none">
+      <p style="font-size: 0.9em;">
+        No API key needed: pages go to your local MITRA Sanskrit OCR server (Dharmamitra's fine-tune of Surya-OCR-2).
+        Printed Sanskrit only, one page at a time. Model weights: OpenRAIL-M (use-based restrictions), by Dharmamitra.
+      </p>
+    </div>
+    {% endif %}
+
     <br>
 
     <h3>options</h3>
@@ -124,7 +138,7 @@
     <p id="filterHeadersFootersOption" style="display:none">
       <label>
         <input type="checkbox" id="filterHeadersFooters" checked>
-        Filter out headers and footers (Sarvam Vision and Surya only)
+        Filter out headers, footers and footnotes (Sarvam Vision, Surya and MITRA only)
       </label>
     </p>
 
@@ -153,6 +167,9 @@
         0%
       </div>
     </div>
+    <!-- Pace and finish estimate for the page-by-page local models; set by runStreamingOcr.
+         Kept outside the bar, which is too narrow early in a long run to hold it. -->
+    <p id="progressDetail" style="font-size: 0.85em; margin-top: -0.5rem; display: none;"></p>
 
     <p>
       <button id="startOcr" class="btn btn-primary btn-block">Start OCR</button>
@@ -255,24 +272,28 @@ document.getElementById("includePageNumbers").addEventListener("change", syncPag
 syncPageNumberingFields();
 
 // Providers whose results arrive chunk by chunk over /ocr/stream (Google uses one /ocr request)
-const STREAMING_PROVIDERS = ["sarvam", "surya", "sansar"];
+const STREAMING_PROVIDERS = ["sarvam", "surya", "sansar", "mitra"];
+// Providers that run on a local server and stream one page per event
+const PAGE_BY_PAGE_PROVIDERS = ["sansar", "mitra"];
 // Tag used in download filenames; matches OCR_PROVIDER_TAGS in flask_app.py
 const PROVIDER_TAGS = {
   google: "cloud-vision",
   sarvam: "sarvam-vision",
   surya:  "surya-datalab",
   sansar: "sansar-ocr-2b",
+  mitra:  "mitra-sanskrit",
 };
-// Toggle button / settings section ids per provider. The Sansar ones exist only when the
-// server has SANSAR_SERVER_URL set, hence the null checks below.
+// Toggle button / settings section ids per provider. The Sansar and MITRA ones exist only
+// when the server has SANSAR_SERVER_URL / MITRA_SERVER_URL set, hence the null checks below.
 const PROVIDER_IDS = {
   google: ["providerGoogle", "googleKeySection"],
   sarvam: ["providerSarvam", "sarvamKeySection"],
   surya:  ["providerSurya",  "suryaKeySection"],
   sansar: ["providerSansar", "sansarKeySection"],
+  mitra:  ["providerMitra",  "mitraKeySection"],
 };
 // Providers whose output knows which blocks are headers/footers
-const HEADER_FOOTER_PROVIDERS = ["sarvam", "surya"];
+const HEADER_FOOTER_PROVIDERS = ["sarvam", "surya", "mitra"];
 
 function setProvider(provider) {
   for (const [name, [buttonId, sectionId]] of Object.entries(PROVIDER_IDS)) {
@@ -303,6 +324,8 @@ function showCostEstimate(provider, pageCount, inrToUsd) {
     html = `Pages processed: ${pageCount} — estimated cost: $${costStr} (= ${pageCount} pages × ${suryaRateLink(mode, extLinkIcon)}, ${mode} mode; ${suryaDataSharingRateLabel(mode)} if you let Datalab train on your data; Datalab's free monthly credit applies first)`;
   } else if (provider === "sansar") {
     html = `Pages processed: ${pageCount} — no per-page charge (runs on this site's own Sansar server)`;
+  } else if (provider === "mitra") {
+    html = `Pages processed: ${pageCount} — no per-page charge (runs on your own MITRA server)`;
   } else if (provider === "sarvam") {
     const inr = sarvamCostInr(pageCount);
     if (inrToUsd) {
@@ -359,6 +382,7 @@ function clearOcrResult() {
     streamRunId++;  // stop any streaming run still in progress or reconnecting
     resultContainer.style.display = "none";
     progressContainer.style.display = "none";
+    setProgressDetail("");
     document.getElementById("pagesProcessed").textContent = "";
   }
 }
@@ -374,6 +398,7 @@ document.getElementById("startOcr").addEventListener("click", async function () 
     resultContainer.style.display = "none";
     progressContainer.style.display = "none";
   }
+  setProgressDetail("");
 
   const bytes_per_mb = 1024 * 1024;
   const max_mb = {{ max_size }};
@@ -388,7 +413,7 @@ document.getElementById("startOcr").addEventListener("click", async function () 
   }
 
   const provider = document.getElementById("ocr_provider_input").value;
-  const keyInput = document.getElementById(provider + "ApiKey");  // none for Sansar
+  const keyInput = document.getElementById(provider + "ApiKey");  // none for Sansar or MITRA
   const apiKey = keyInput ? keyInput.value : "";
   if (keyInput && !apiKey) return alert("API key is required.");
 
@@ -454,7 +479,22 @@ function waitForReconnect(delayMs) {
   });
 }
 
-// Runs a chunked provider (Sarvam, Surya or Sansar) over /ocr/stream, resuming after drops.
+// "~45 s", "~12 min", "~2 h 05 min": a rough remaining time for the progress bar.
+// Text under the progress bar; hidden when empty.
+function setProgressDetail(text) {
+  const el = document.getElementById("progressDetail");
+  el.textContent = text;
+  el.style.display = text ? "" : "none";
+}
+
+function formatDuration(seconds) {
+  if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `~${minutes} min`;
+  return `~${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+}
+
+// Runs a chunked provider (Sarvam, Surya, Sansar or MITRA) over /ocr/stream, resuming after drops.
 async function runStreamingOcr(provider, formData) {
   const runId      = ++streamRunId;
   const ocrText    = document.getElementById("ocrText");
@@ -469,8 +509,28 @@ async function runStreamingOcr(provider, formData) {
   let fxRate = null;
   if (provider === "sarvam") fetchInrToUsd().then(function (rate) { fxRate = rate; });
 
-  // Sansar streams one page per chunk, so say "page" rather than "chunk" in the bar
-  const unit = provider === "sansar" ? "page" : "chunk";
+  // The local models stream one page per chunk, so say "page" rather than "chunk" in the
+  // bar, and add the pace and a finish estimate, which matter on long local runs.
+  const pageByPage = PAGE_BY_PAGE_PROVIDERS.includes(provider);
+  const unit = pageByPage ? "page" : "chunk";
+  // Pace is measured per connection: from the first page that arrives on it, so neither the
+  // upload nor the model's warm-up on page one skews the estimate, and a resume starts fresh.
+  let paceStart = null;   // {time, index} of the first chunk received on the current connection
+  const runStart = Date.now();
+
+  // "Page 49 of 407 · 9.8 s/page · ~58 min left · elapsed 8 min". The pace appears once two
+  // pages have arrived on this connection; elapsed time counts from the Start click.
+  function paceLabel(index, total) {
+    const now = Date.now();
+    let label = `Page ${index} of ${total}`;
+    if (!paceStart) paceStart = { time: now, index: index };
+    const done = index - paceStart.index;
+    if (done >= 1) {
+      const secPerPage = (now - paceStart.time) / 1000 / done;
+      label += ` · ${secPerPage.toFixed(1)} s/page · ${index < total ? formatDuration(secPerPage * (total - index)) + " left" : "finishing"}`;
+    }
+    return label + ` · elapsed ${formatDuration((now - runStart) / 1000).replace("~", "")}`;
+  }
 
   // One request to /ocr/stream, starting after pagesDone.
   // Returns "done" or "error", or "dropped" if the connection was lost.
@@ -496,6 +556,7 @@ async function runStreamingOcr(provider, formData) {
     progressBar.classList.remove("error-state");
     progressBar.classList.add("progress-bar-striped", "active");
     progressBar.textContent = pagesDone ? `resumed at page ${pagesDone + 1}…` : "processing…";
+    paceStart = null;
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -522,6 +583,7 @@ async function runStreamingOcr(provider, formData) {
             const pct = Math.round((evt.index / evt.total) * 100);
             progressBar.style.width   = `${pct}%`;
             progressBar.textContent   = `${pct}% (${unit} ${evt.index}/${evt.total})`;
+            if (pageByPage) setProgressDetail(paceLabel(evt.index, evt.total));
             progressBar.setAttribute("aria-valuenow", pct);
 
             if (accumulatedText) accumulatedText += "\n";
@@ -575,6 +637,12 @@ async function runStreamingOcr(provider, formData) {
   progressBar.classList.remove("zoom-bounce");
   void progressBar.offsetWidth;
   progressBar.classList.add("zoom-bounce");
+
+  if (pageByPage) {
+    const seconds = (Date.now() - runStart) / 1000;
+    setProgressDetail(`Done: ${pagesDone} pages in ${formatDuration(seconds).replace("~", "")}` +
+      (pagesDone ? ` (${(seconds / pagesDone).toFixed(1)} s/page overall)` : ""));
+  }
 
   if (dlFilename) window._streamDlFilename = dlFilename;
 

@@ -1,6 +1,7 @@
-# Two new OCR options: Sansar OCR 2B and Surya (Datalab)
+# New OCR options: Surya (Datalab), Sansar OCR 2B and MITRA
 
-Experimental branch. The `/ocr` page now offers four providers instead of two:
+Experimental branch. The `/ocr` page now offers up to five providers instead of two
+(Sansar and MITRA appear only on a local install started with `--sansar` / `--mitra`):
 
 | Provider | Where it runs | Key | Header/footer filter | Streams by |
 |---|---|---|---|---|
@@ -8,6 +9,11 @@ Experimental branch. The `/ocr` page now offers four providers instead of two:
 | Sarvam Vision | Sarvam (hosted) | user's own, in the form | yes | 10-page chunks |
 | **Surya (Datalab)** | Datalab (hosted) | user's own Datalab key, in the form | yes | 10-page chunks |
 | **Sansar OCR 2B** | a server you run | none | no | 1 page at a time |
+| **MITRA (local)** | a server you run | none | yes | 1 page at a time |
+
+For the two local models the progress bar moves page by page, and a line under it shows
+"Page N of M · s/page · time left · elapsed" (pace measured from the second page that
+arrives, so upload and model warm-up don't skew it), then a total when the run ends.
 
 Both new options follow the Sarvam pattern in `ocr_service.py`: a `stream_*_ocr()`
 generator that yields `(chunk_index, total_chunks, chunk_texts)`, plus a `run_*_ocr()`
@@ -114,9 +120,87 @@ Things to know:
   `_sansar_trim_margins` and `_sansar_fit_pixels` are adapted from the card's `ocr_page.py`
   (Apache-2.0).
 
+## MITRA via a local llama.cpp server
+
+[mitra-sanskrit-ocr](https://huggingface.co/buddhist-nlp/mitra-sanskrit-ocr) is Dharmamitra's
+fine-tune of Datalab's Surya-OCR-2 (~0.7B) on ~37k printed Sanskrit pages (Dec 2026). Like
+Sansar it is local-only here: the Dockerfiles never set `MITRA_SERVER_URL`, so skrutable.info
+never shows it.
+
+On a Mac (Metal), two terminals in this folder:
+
+```bash
+brew install llama.cpp      # once, if not already installed for Sansar
+make mitra-server           # = ./mitra_server.sh: downloads ~1.5 GB once, then serves on :8081
+```
+
+```bash
+make launch-mitra           # = ./launch.sh --mitra
+# open http://127.0.0.1:5012/ocr and pick "MITRA (local)"
+```
+
+`mitra_server.sh` downloads `mitra-sanskrit-ocr.gguf` (F16, ~1.3 GB) and
+`mitra-sanskrit-ocr-mmproj.gguf` (vision projector, ~0.2 GB) into
+`~/models/mitra-sanskrit-ocr` and runs:
+
+```bash
+llama-server -m ~/models/mitra-sanskrit-ocr/mitra-sanskrit-ocr.gguf \
+  --mmproj ~/models/mitra-sanskrit-ocr/mitra-sanskrit-ocr-mmproj.gguf \
+  --image-max-tokens 6144 -c 16384 --jinja --host 127.0.0.1 --port 8081
+```
+
+`--image-max-tokens 6144` comes from the model card: without it llama.cpp reads the page at
+about half the trained resolution and small-type errors rise. Port 8081 leaves 8080 to
+Sansar, so both can run (`./launch.sh --sansar --mitra` shows both buttons).
+
+On an NVIDIA GPU, the card's vLLM line (then set `MITRA_SERVER_URL=http://127.0.0.1:8000/v1`):
+
+```bash
+vllm serve buddhist-nlp/mitra-sanskrit-ocr --served-model-name datalab-to/surya-ocr-2 --trust-remote-code
+```
+
+How the adapter works (`ocr_service.py`, MITRA section):
+
+- The card says prompt and output are unchanged from Surya-OCR-2, so each page goes out with
+  Surya-OCR-2's full-page prompt, copied verbatim from `surya-ocr` 0.22.1 (the client the
+  card was tested with): "OCR this image to HTML. Each block is a div with data-label and
+  data-bbox (x0 y0 x1 y1, normalized 0-1000)."
+- Pages are rendered at 192 dpi (Surya's recognition resolution), shrunk only if over
+  3072 × 2048 pixels, and snapped to the 28 px patch grid.
+- The answer is a run of `<div data-label="..." data-bbox="...">` blocks. Labels make the
+  header/footer filter work: with the box ticked, `Page-Header`, `Page-Footer` and
+  `Footnote` blocks are dropped (the same three the Surya/Datalab option drops). Image
+  blocks are always dropped. Inside blocks, `<p>`/`<br>` become line breaks and table cells
+  are joined with ` | `. Bounding boxes are discarded.
+- Sansar and MITRA now share `_local_chat_ocr` (the HTTP call) and `_stream_local_pages`
+  (render, transcribe, label, one page per event); only prompt, image preparation and
+  output parsing differ.
+
+Optional env vars:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MITRA_SERVER_URL` | unset (option hidden) | base URL ending in `/v1` |
+| `MITRA_MODEL` | `datalab-to/surya-ocr-2` | model name sent (vLLM checks it; llama-server ignores it) |
+| `MITRA_RENDER_DPI` | `192` | PDF render resolution |
+| `MITRA_MAX_TOKENS` | `6144` | output cap per page (the card suggests a cap against loops) |
+| `MITRA_TIMEOUT` | `600` | seconds to wait for one page |
+| `MITRA_MODEL_DIR`, `MITRA_PORT` | `~/models/mitra-sanskrit-ocr`, `8081` | for `mitra_server.sh` |
+
+Things to know (model card):
+
+- Printed Sanskrit only; not manuscripts. Keeps misprints by design.
+- On heavily degraded scans it can drop lines it can't read, or repeat text instead of
+  stopping. The adapter logs "hit max_tokens" or "many repeated lines" but keeps the text.
+- Weights: modified AI Pubs OpenRAIL-M (Surya-OCR-2's licence), with use-based
+  restrictions; commercial use restricted. Not endorsed by Datalab.
+
 ## Not done yet
 
 - No changelog entry in `templates/updates.html`, and `ocr_instructions.html` (FAQ, cost
   calculator, side-by-side) still only covers GCV and Sarvam.
 - Datalab's prices aren't in the daily price check (`.github/scripts/check_ocr_prices.py`).
 - `bulk_vision_runner.py` is still GCV-only.
+- MITRA is tested only against a stand-in server that returns Surya-style HTML, not the
+  real model: the exact HTML the model emits, and whether llama-server's own handling of
+  the GGUF chat template matches `surya-ocr`'s, are unconfirmed.
