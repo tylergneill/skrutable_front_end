@@ -362,8 +362,8 @@ async function doSplit() {
 function updateMelodyPlayer(meterLabel) {
   hideMelodyPlayer();
   if (!meterLabel) return;
-  // Extract bare meter name: first word, strip trailing 'm' (accusative ending on samavṛtta names)
-  var bareName = meterLabel.split(' ')[0].replace(/m$/, '');
+  // Bare meter name = first word of the label, as in the web app (flask_app.py).
+  var bareName = meterLabel.split(' ')[0];
   var options = Skrutable.meter_melodies[bareName] || [];
   if (options.length > 0) {
     currentMeterLabel = bareName;
@@ -385,20 +385,11 @@ function rebuildMelodyDropdown(options) {
   });
 }
 
-// JS meter labels that differ from the server's HK-transliterated filenames
-var MELODY_FILENAME_OVERRIDES = {
-  'anuṣṭup':       'anuSTubh',
-  'drutavilambitam': 'drutavilambita',
-  'upagītiḥ':      'upagIti',
-  'upajātiḥ':      'upajAti',
-};
-
 function updateMelody() {
   var sel = document.getElementById("melody_option");
   var audio = document.getElementById("audio");
   if (!sel.value || !currentMeterLabel) return;
-  var meterHK = MELODY_FILENAME_OVERRIDES[currentMeterLabel] ||
-    new Skrutable.Transliterator('IAST', 'HK').transliterate(currentMeterLabel);
+  var meterHK = new Skrutable.Transliterator('IAST', 'HK').transliterate(currentMeterLabel);
   var name = sel.value.replace(/ /g, "-").replace(/\./g, "");
   audio.src = MELODY_BASE + meterHK + "-" + name + ".mp3";
 }
