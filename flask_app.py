@@ -1203,15 +1203,27 @@ if RECITATION_ENABLED:
 			# Gemini doesn't follow the named notes, so also move its audio
 			# onto the reciter's melody. Optional: skipped if pyworld is missing.
 			try:
-				# Keep the last pair on disk, so they can be listened to or sent on.
-				last = os.path.join(tempfile.gettempdir(), "skrutable-recite-last")
-				os.makedirs(last, exist_ok=True)
-				with open(os.path.join(last, "gemini.wav"), "wb") as f:
+				# Keep every take on disk, each in its own folder with what made
+				# it, so takes can be listened to, sent on, or re-corrected
+				# later without calling Gemini again.
+				import json
+				from datetime import datetime
+				from zoneinfo import ZoneInfo
+				stamp = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d_%H%M%S")
+				take = os.path.join(tempfile.gettempdir(), "skrutable-recite-takes", stamp)
+				os.makedirs(take, exist_ok=True)
+				with open(os.path.join(take, "gemini.wav"), "wb") as f:
 					f.write(wav)
+				with open(os.path.join(take, "take.json"), "w", encoding="utf-8") as f:
+					json.dump({
+						"input_text": input_text, "from_scheme": from_scheme,
+						"melody_key": form.get("melody_key", ""), "reciter": form.get("reciter", ""),
+						"reference_text": reference_text, "voice": form.get("voice") or recitation.DEFAULT_VOICE,
+					}, f, ensure_ascii=False, indent=1)
 				fixed, fix_notes = recitation.correct_pitch(wav, recitation.scansion_lines(V, T)[1], plan)
-				with open(os.path.join(last, "corrected.wav"), "wb") as f:
+				with open(os.path.join(take, "corrected.wav"), "wb") as f:
 					f.write(fixed)
-				print(f"[recite] saved gemini.wav and corrected.wav in {last}", file=sys.stderr)
+				print(f"[recite] saved this take in {take}", file=sys.stderr)
 				corrected_b64 = base64.b64encode(fixed).decode("ascii")
 				notes += fix_notes
 			except ImportError:
