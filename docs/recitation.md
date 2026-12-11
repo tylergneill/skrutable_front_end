@@ -38,10 +38,17 @@ recording's melody under its syllables, both for working offline.
 
 ## How it works (`recitation.py`)
 
-1. **Hear the recording.** librosa's pYIN tracks the pitch; silences of 0.2 s
-   or more split it into sung stretches. (Basic Pitch, which Unbraid uses,
-   needs TensorFlow < 2.15.1 and won't install on Python 3.14; pYIN is
-   monophonic and follows glides, which suits solo chant.)
+1. **Hear the recording.** WORLD's Harvest tracker (pyworld) finds the
+   pitch, and frames more than 15 dB quieter than the median sung frame count
+   as silence; silences of 0.2 s or more split it into sung stretches. This
+   is done ahead of time: `make recitation-data` (or `python recitation.py
+   [files]`) writes `<name>.pitch.json` beside each MP3 in `assets/melodies`
+   (pitch to 0.1 Hz and loudness to 1 dB every 10 ms, 1.6 MB for all 81
+   recordings), so the server never decodes audio for them. Run it again
+   after adding or replacing a recording; one without a data file is
+   analysed when first used. (Basic Pitch, which Unbraid uses, needs
+   TensorFlow < 2.15.1 and won't install on Python 3.14; Harvest is
+   monophonic, follows glides, and is the tracker WORLD itself uses.)
 2. **Line up syllables.** The stretches are matched to the meter's long and
    short syllables by a small dynamic program that puts each pause where a
    steady tempo predicts it (long = 2 beats, short = 1, phrase ends a bit

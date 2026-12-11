@@ -1111,7 +1111,7 @@ def api_identify_meter():
 # --- AI recitation (local-only experiment; see docs/recitation.md) ---
 # Offered only when the server is started with ./launch.sh --recite, which sets
 # SKRUTABLE_RECITATION. The Dockerfiles never set it, so the public site never
-# shows it, and its libraries (librosa, google-genai) are not in requirements.in.
+# shows it, and its libraries (google-genai, pyworld) are not in requirements.in.
 RECITATION_ENABLED = bool(os.environ.get("SKRUTABLE_RECITATION"))
 
 @app.context_processor

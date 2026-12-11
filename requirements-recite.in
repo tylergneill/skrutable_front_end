@@ -2,8 +2,9 @@
 # Everything the app needs plus the recitation packages; kept out of
 # requirements.in so the Docker images stay as they are.
 -r requirements.in
-librosa
 google-genai
 pyworld
+# soundfile decodes a recording that has no precomputed .pitch.json yet
+soundfile
 # pyworld still imports pkg_resources, which setuptools 81 dropped
 setuptools<81

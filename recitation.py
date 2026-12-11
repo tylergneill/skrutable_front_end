@@ -3,8 +3,9 @@ AI recitation (local-only experiment): recite a verse in the style of a model re
 
 The idea, in three steps:
 
-1. **Hear the model recording.** Track the reciter's pitch (pYIN, via librosa),
-   find their pauses, and cut the recording into syllables using Skrutable's
+1. **Hear the model recording.** Read the reciter's pitch and loudness from
+   the small data file precomputed beside the recording (WORLD's Harvest
+   tracker, via pyworld; see precompute_reference), find their pauses, and cut the recording into syllables using Skrutable's
    scansion of the same meter. Find the few notes the reciter actually uses
    (clusters of their pitch), take the one sung most as Sa, and give each
    syllable the sargam name of its note (Sa, Re, Ga …), or a glide ("Ga→Re")
@@ -26,13 +27,20 @@ the GEMINI_API_KEY environment variable.
 
 This module is only imported when the server is started with
 `./launch.sh --recite` (see docs/recitation.md). Its extra libraries,
-librosa, google-genai and pyworld, are deliberately NOT in requirements.in, so the
+google-genai and pyworld (plus soundfile, only to analyse a recording that
+has no data file yet), are deliberately NOT in requirements.in, so the
 Docker images and the public site never carry them.
 
-Why pYIN and not Spotify's Basic Pitch (which Unbraid uses): a recitation is a
-single voice, where a pitch tracker built for one voice is the better fit, and
-it follows glides between notes. Basic Pitch's Python package also needs
-TensorFlow ≤ 2.15, which does not install on Python 3.14.
+The model recordings are analysed ahead of time: `python recitation.py`
+(or `make recitation-data`) writes <name>.pitch.json beside each MP3 in
+assets/melodies, so the server never decodes or analyses audio for them.
+
+Why Harvest and not Spotify's Basic Pitch (which Unbraid uses): a recitation
+is a single voice, where a pitch tracker built for one voice is the better
+fit, and it follows glides between notes. Harvest is also the tracker WORLD
+uses to re-pitch Gemini's audio, so both sides are measured the same way.
+Basic Pitch's Python package needs TensorFlow ≤ 2.15, which does not install
+on Python 3.14.
 """
 
 import base64
@@ -48,12 +56,25 @@ import numpy as np
 
 # --- Tunable settings --------------------------------------------------------
 
-# Pitch tracking. Basic Pitch-style mono 22.05 kHz input; fmin/fmax cover
-# low male to high female chanting voices.
-SAMPLE_RATE = 22050
-HOP_LENGTH = 256
+# Pitch tracking (WORLD's Harvest, via pyworld). fmin/fmax cover low male
+# to high female chanting voices. A model recording is analysed every 10 ms,
+# Gemini's audio every 5 ms (the grid WORLD re-renders it on).
 F0_MIN_HZ = 65.0
 F0_MAX_HZ = 700.0
+REFERENCE_FRAME_SECONDS = 0.010
+WORLD_FRAME_SECONDS = 0.005
+# Loudness is measured over windows this long, centred on each frame.
+LOUDNESS_WINDOW_SECONDS = 0.046
+# Precomputed analysis of a model recording sits beside it, as
+# <name>.pitch.json (see precompute_reference); bump the version when the
+# analysis changes, so stale files are recomputed rather than trusted.
+REFERENCE_DATA_VERSION = 1
+# Harvest calls even very quiet frames voiced (breath, room echo, the tail of
+# a held note), which hides the pauses the cut relies on. In a model
+# recording, a frame this many dB quieter than the median sung frame counts
+# as silence. 15 dB lifted the twin-line score over 18 recordings from 0.72
+# to 0.79 (25 dB: 0.76, 20 dB: 0.79, 12 dB: 0.77).
+VOICING_GATE_DB = 15.0
 
 # An unvoiced stretch at least this long is a pause (end of a pāda or a yati).
 MIN_PAUSE_SECONDS = 0.2
@@ -117,18 +138,117 @@ class RecitationPlan:
 
 # --- Step 1: hear the model recording ----------------------------------------
 
-def track_pitch(audio_path):
+@dataclass
+class Track:
 	"""
-	Return (times, f0) for a recording: frame times in seconds, and the pitch in
-	Hz at each frame (NaN where nothing is sung).
+	What the cutting and pitch steps need to know of a recording, one value
+	per frame: frame times (s), pitch (Hz, NaN where nothing is sung), and
+	loudness (dB below the loudest frame).
 	"""
-	import librosa  # local-only dependency, imported on first use
-	y, sr = librosa.load(audio_path, sr=SAMPLE_RATE, mono=True)
-	f0, _voiced_flag, _voiced_prob = librosa.pyin(
-		y, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=sr, frame_length=2048, hop_length=HOP_LENGTH,
+	times: np.ndarray
+	f0: np.ndarray
+	db: np.ndarray
+
+
+def loudness_db(x, fs, times):
+	"""RMS loudness in dB (0 = loudest frame) of `x` around each frame time."""
+	win = max(1, int(round(fs * LOUDNESS_WINDOW_SECONDS)))
+	sq = np.concatenate([[0.0], np.cumsum(x.astype(np.float64) ** 2)])
+	centre = np.round(times * fs).astype(int)
+	lo = np.clip(centre - win // 2, 0, len(x))
+	hi = np.clip(centre + win // 2, 0, len(x))
+	rms = np.sqrt((sq[hi] - sq[lo]) / np.maximum(hi - lo, 1))
+	return 20 * np.log10(np.maximum(rms, 1e-6) / max(float(rms.max()), 1e-6))
+
+
+def analyse_audio(x, fs, frame_seconds=REFERENCE_FRAME_SECONDS):
+	"""
+	Pitch (WORLD's Harvest) and loudness of mono audio `x` at rate `fs`.
+	Returns a Track, plus Harvest's own f0 (0 where unvoiced) for re-rendering.
+	"""
+	import pyworld  # local-only dependency, imported on first use
+	f0, times = pyworld.harvest(
+		np.ascontiguousarray(x, dtype=np.float64), fs,
+		f0_floor=F0_MIN_HZ, f0_ceil=F0_MAX_HZ, frame_period=frame_seconds * 1000,
 	)
-	times = librosa.times_like(f0, sr=sr, hop_length=HOP_LENGTH)
-	return times, f0
+	track = Track(times=times, f0=np.where(f0 > 0, f0, np.nan), db=loudness_db(x, fs, times))
+	return track, f0
+
+
+def read_audio(audio_path):
+	"""Decode an audio file (MP3, WAV, FLAC …) to mono float samples: (x, fs)."""
+	import soundfile as sf  # needed only to analyse a recording afresh
+	x, fs = sf.read(audio_path, dtype="float64", always_2d=True)
+	return x.mean(axis=1), fs
+
+
+def reference_data_path(audio_path):
+	"""Where a model recording's precomputed analysis is kept."""
+	return re.sub(r"\.[^./]+$", "", audio_path) + ".pitch.json"
+
+
+def precompute_reference(audio_path):
+	"""
+	Analyse a model recording once and save the result beside it as light
+	data (<name>.pitch.json, a few dozen KB): pitch to 0.1 Hz and loudness to
+	1 dB every 10 ms. The server then never decodes or analyses the MP3.
+	Returns the path written.
+	"""
+	import json
+	x, fs = read_audio(audio_path)
+	track, _ = analyse_audio(x, fs)
+	data = {
+		"version": REFERENCE_DATA_VERSION,
+		"frame_seconds": REFERENCE_FRAME_SECONDS,
+		"f0_tenths_hz": [0 if not np.isfinite(v) else int(round(v * 10)) for v in track.f0],
+		"loudness_db": [int(round(v)) for v in track.db],
+	}
+	out = reference_data_path(audio_path)
+	with open(out, "w", encoding="utf-8") as f:
+		json.dump(data, f, separators=(",", ":"))
+	return out
+
+
+def gate_quiet_frames(track, gate_db=VOICING_GATE_DB):
+	"""
+	Mark as unsung the frames more than `gate_db` below the median loudness
+	of the sung ones (see VOICING_GATE_DB). Applied when a model recording is
+	loaded, not when it is precomputed, so the gate can change without
+	recomputing the data files.
+	"""
+	sung = np.isfinite(track.f0)
+	if not sung.any():
+		return track
+	f0 = track.f0.copy()
+	f0[track.db < np.median(track.db[sung]) - gate_db] = np.nan
+	return Track(times=track.times, f0=f0, db=track.db)
+
+
+def reference_track(audio_path):
+	"""
+	The Track of a model recording, quiet frames gated (gate_quiet_frames):
+	from its precomputed file if there is a current one, otherwise analysed
+	now (an uploaded file, say).
+	"""
+	import json
+	import os
+	path = reference_data_path(audio_path)
+	if os.path.exists(path):
+		with open(path, encoding="utf-8") as f:
+			data = json.load(f)
+		if data.get("version") == REFERENCE_DATA_VERSION:
+			f0 = np.array(data["f0_tenths_hz"], dtype=np.float64) / 10
+			db = np.array(data["loudness_db"], dtype=np.float64)
+			times = np.arange(len(f0)) * data["frame_seconds"]
+			return gate_quiet_frames(Track(times=times, f0=np.where(f0 > 0, f0, np.nan), db=db))
+	x, fs = read_audio(audio_path)
+	return gate_quiet_frames(analyse_audio(x, fs)[0])
+
+
+def _frames(seconds, times):
+	"""How many frames of `times` make up `seconds` (at least 1)."""
+	step = float(times[1] - times[0]) if len(times) > 1 else REFERENCE_FRAME_SECONDS
+	return max(1, int(round(seconds / step)))
 
 
 def find_sung_segments(times, f0, min_pause=MIN_PAUSE_SECONDS):
@@ -266,7 +386,7 @@ def cut_into_syllables(segments, weights_lines):
 	return spans, pause_after
 
 
-def boundary_candidates(y, sr, times, f0):
+def boundary_candidates(track):
 	"""
 	Places in a recording where one syllable may end and the next begin.
 
@@ -276,12 +396,11 @@ def boundary_candidates(y, sr, times, f0):
 	nasals), plus a weak fallback grid every 50 ms. Returns (prev_end, next_start, strength, is_pause) tuples in time
 	order, where prev_end < next_start only across a gap.
 	"""
-	import librosa
-	rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=HOP_LENGTH)[0]
-	db = librosa.amplitude_to_db(np.maximum(rms, 1e-6), ref=np.max)
+	times, f0, db = track.times, track.f0, track.db
 	n = min(len(db), len(times))
 	db, t, voiced = db[:n], times[:n], ~np.isnan(f0[:n])
-	smooth = np.convolve(np.pad(db, 2, mode="edge"), np.ones(5) / 5, mode="same")[2:-2]
+	k = _frames(0.029, t)  # about 60 ms of smoothing
+	smooth = np.convolve(np.pad(db, k, mode="edge"), np.ones(2 * k + 1) / (2 * k + 1), mode="same")[k:-k]
 
 	candidates = []
 	# Unvoiced runs: long ones are pauses, short ones consonants.
@@ -302,7 +421,7 @@ def boundary_candidates(y, sr, times, f0):
 				candidates.append((mid, mid, 1.5, False))
 		i = j
 	# Loudness dips inside voiced sound.
-	around = int(0.08 * sr / HOP_LENGTH)
+	around = _frames(0.08, t)
 	for k in range(1, n - 1):
 		if voiced[k] and smooth[k] < smooth[k - 1] and smooth[k] <= smooth[k + 1]:
 			lo, hi = max(0, k - around), min(n, k + around + 1)
@@ -311,14 +430,14 @@ def boundary_candidates(y, sr, times, f0):
 				candidates.append((float(t[k]), float(t[k]), min(depth / 6.0, 1.0), False))
 	# A fallback grid, so a syllable edge can fall anywhere if it must.
 	have = {round(c[0], 2) for c in candidates}
-	for k in range(0, n, max(1, int(0.05 * sr / HOP_LENGTH))):
+	for k in range(0, n, _frames(0.05, t)):
 		if voiced[k] and round(float(t[k]), 2) not in have:
 			candidates.append((float(t[k]), float(t[k]), 0.0, False))
 	candidates.sort()
 	return candidates
 
 
-def cut_by_syllables(y, sr, times, f0, weights_lines, line_end_bonus=0.0, free=(), with_cost=False):
+def cut_by_syllables(track, weights_lines, line_end_bonus=0.0, free=(), with_cost=False):
 	"""
 	Give each syllable a time span by finding where syllables meet in the
 	audio itself, for a voice whose pauses can't be trusted (a speech model's).
@@ -350,11 +469,11 @@ def cut_by_syllables(y, sr, times, f0, weights_lines, line_end_bonus=0.0, free=(
 		i: BEATS["g" if weights[i] == "l" else "l"] * (PHRASE_FINAL_STRETCH if i in line_ends else 1.0)
 		for i in free
 	}
-	segments = find_sung_segments(times, f0)
+	segments = find_sung_segments(track.times, track.f0)
 	if not segments:
 		raise ValueError("No chanting found in the audio.")
 	start, end = segments[0][0], segments[-1][1]
-	cands = [c for c in boundary_candidates(y, sr, times, f0) if start < c[0] and c[1] < end]
+	cands = [c for c in boundary_candidates(track) if start < c[0] and c[1] < end]
 	sung = sum(e - b for b, e in segments)
 	tempo = sung / sum(beats)  # seconds per beat
 
@@ -615,8 +734,8 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None,
 	indices of the syllables a pause follows, (times, f0) pitch track,
 	a note on which cut was kept).
 	"""
-	import librosa
-	times, f0 = track_pitch(audio_path)
+	track = reference_track(audio_path)
+	times, f0 = track.times, track.f0
 	segments = find_sung_segments(times, f0)
 	if not segments:
 		raise ValueError("No chanting found in the recording.")
@@ -628,11 +747,10 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None,
 			"it may hold more than one verse, or speech before the verse."
 		)
 	by_beats = cut_into_syllables(segments, covered_lines)
-	y, _ = librosa.load(audio_path, sr=SAMPLE_RATE, mono=True)
 	free = set() if reference_given else free_syllables(covered_lines, meter_label)
 	try:
 		by_edges = cut_by_syllables(
-			y, SAMPLE_RATE, times, f0, covered_lines,
+			track, covered_lines,
 			line_end_bonus=LINE_END_PAUSE_BONUS, free=free,
 		)
 	except ValueError:
@@ -763,7 +881,7 @@ def _reference_curve(plan):
 	octave = np.log(2)
 	fold = np.isfinite(off) & (np.abs(off) > np.log(2 ** (900 / 1200)))
 	log_f[fold] -= np.round(off[fold] / octave) * octave
-	k = 2  # 5-frame median, about 60 ms
+	k = _frames(0.029, times)  # median over about 60 ms
 	padded = np.pad(log_f, k, mode="edge")
 	windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * k + 1)
 	with warnings.catch_warnings():
@@ -775,7 +893,7 @@ def _reference_curve(plan):
 		return None, None
 	filled = np.interp(times, times[ok], smooth[ok])
 	# leave long gaps (pauses) unfilled
-	gap_frames = int(MIN_PAUSE_SECONDS * SAMPLE_RATE / HOP_LENGTH)
+	gap_frames = _frames(MIN_PAUSE_SECONDS, times)
 	run = 0
 	for i in range(len(ok) + 1):
 		if i < len(ok) and not ok[i]:
@@ -785,6 +903,33 @@ def _reference_curve(plan):
 			filled[i - run:i] = np.nan
 		run = 0
 	return times, np.exp(filled)
+
+
+def read_wav_bytes(wav_bytes):
+	"""A 16-bit PCM WAV (as Gemini returns) to mono float samples: (x, fs)."""
+	import io
+	import wave
+	with wave.open(io.BytesIO(wav_bytes)) as w:
+		if w.getsampwidth() != 2:
+			raise ValueError(f"Expected 16-bit audio, got {8 * w.getsampwidth()}-bit.")
+		fs, channels = w.getframerate(), w.getnchannels()
+		pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
+	x = pcm.reshape(-1, channels).mean(axis=1) / 32768.0
+	return x, fs
+
+
+def write_wav_bytes(x, fs):
+	"""Mono float samples (-1..1) to a 16-bit PCM WAV."""
+	import io
+	import wave
+	pcm = (np.clip(x, -1, 1) * 32767).astype("<i2")
+	buf = io.BytesIO()
+	with wave.open(buf, "wb") as w:
+		w.setnchannels(1)
+		w.setsampwidth(2)
+		w.setframerate(fs)
+		w.writeframes(pcm.tobytes())
+	return buf.getvalue()
 
 
 def correct_pitch(wav_bytes, weights_lines, plan):
@@ -801,26 +946,22 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 
 	Needs pyworld (local-only). Returns (WAV bytes, notes).
 	"""
-	import io
-	import librosa
 	import pyworld
-	import soundfile as sf
 
-	x, fs = sf.read(io.BytesIO(wav_bytes), dtype="float64")
-	if x.ndim > 1:
-		x = x.mean(axis=1)
+	x, fs = read_wav_bytes(wav_bytes)
 
-	# Where the new verse's syllables fall in the speaker's audio.
-	y = librosa.resample(x, orig_sr=fs, target_sr=SAMPLE_RATE) if fs != SAMPLE_RATE else x
-	f0_track, _, _ = librosa.pyin(y, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=SAMPLE_RATE, frame_length=2048, hop_length=HOP_LENGTH)
-	times = librosa.times_like(f0_track, sr=SAMPLE_RATE, hop_length=HOP_LENGTH)
+	# WORLD analysis on its 5 ms grid; the same pitch line serves for finding
+	# the syllables and, later, as the voice's own pitch.
+	track, f0 = analyse_audio(x, fs, WORLD_FRAME_SECONDS)
+	t = track.times
+	times, f0_track = track.times, track.f0
 	segments = find_sung_segments(times, f0_track)
 	if not segments:
 		raise ValueError("Could not find any singing in the recited audio.")
 	# Gemini pauses where it likes, not only at line ends, so its syllables
 	# are found from the audio's own edges (consonants, loudness dips) rather
 	# than shared out by pauses and beats as for a model recording.
-	spans, pause_after = cut_by_syllables(y, SAMPLE_RATE, times, f0_track, weights_lines)
+	spans, pause_after = cut_by_syllables(track, weights_lines)
 	# What the voice actually did, for judging the cut: stretch lengths and
 	# where the pauses were taken (syllable counts within each line).
 	line_starts = np.cumsum([0] + [len(w) for w in weights_lines])
@@ -849,8 +990,7 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 			octave, name = 1, name[5:]
 		return sa_out * 2 ** ((SARGAM.index(name) + 12 * octave) / 12)
 
-	# WORLD analysis, then a new pitch line on WORLD's own frame grid.
-	f0, t = pyworld.harvest(x, fs, f0_floor=F0_MIN_HZ, f0_ceil=F0_MAX_HZ, frame_period=5.0)
+	# Spectral envelope and aperiodicity, then a new pitch line on the same grid.
 	sp = pyworld.cheaptrick(x, f0, t, fs)
 	ap = pyworld.d4c(x, f0, t, fs)
 	target = np.full_like(f0, np.nan)
@@ -896,16 +1036,14 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	wobble = 0.0 if ref_curve is not None else KEEP_WOBBLE
 	new_f0 = np.where(voiced, np.exp(log_t + wobble * (own - own_smooth)), 0.0)
 
-	out = pyworld.synthesize(new_f0, sp, ap, fs, frame_period=5.0)
+	out = pyworld.synthesize(new_f0, sp, ap, fs, frame_period=WORLD_FRAME_SECONDS * 1000)
 	out = out / max(1e-9, np.abs(out).max()) * 0.9
-	buf = io.BytesIO()
-	sf.write(buf, out, fs, format="WAV")
+	wav_out = write_wav_bytes(out, fs)
 
 	# Check: did each syllable actually land on its note? Measured from the
 	# output itself and printed to the server's terminal (not the page).
-	y_out = librosa.resample(out, orig_sr=fs, target_sr=SAMPLE_RATE) if fs != SAMPLE_RATE else out
-	f0_out, _, _ = librosa.pyin(y_out, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=SAMPLE_RATE, frame_length=2048, hop_length=HOP_LENGTH)
-	t_out = librosa.times_like(f0_out, sr=SAMPLE_RATE, hop_length=HOP_LENGTH)
+	out_track, _ = analyse_audio(out, fs, WORLD_FRAME_SECONDS)
+	t_out, f0_out = out_track.times, out_track.f0
 	report, misses = [], 0
 	for k, (start, end) in enumerate(spans):
 		svara = ref[k % len(ref)].svara
@@ -926,7 +1064,7 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	print("\n".join("[recite]   " + r for r in report), file=sys.stderr)
 
 	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
-	return buf.getvalue(), notes
+	return wav_out, notes
 
 
 # --- Putting it together -----------------------------------------------------
@@ -1056,3 +1194,15 @@ def recording_path(assets_dir, meter_label_hk, reciter):
 	"""The model recording's file, named as the melody player names it."""
 	slug = re.sub(r"\.", "", reciter).replace(" ", "-")
 	return f"{assets_dir}/melodies/{meter_label_hk}-{slug}.mp3"
+
+
+if __name__ == "__main__":
+	# Precompute the model recordings' analysis (see precompute_reference):
+	#   python recitation.py                  every assets/melodies/*.mp3
+	#   python recitation.py a.mp3 b.mp3      just these
+	# Needs soundfile and pyworld (requirements-recite.txt); run again when a
+	# recording is added or replaced.
+	import glob
+	paths = sys.argv[1:] or sorted(glob.glob("assets/melodies/*.mp3"))
+	for path in paths:
+		print(precompute_reference(path))
