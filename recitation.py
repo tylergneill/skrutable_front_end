@@ -482,6 +482,100 @@ def synthesize(verse_text, style_prompt, voice=DEFAULT_VOICE, api_key=None):
 	return base64.b64decode(data) if isinstance(data, str) else bytes(data)
 
 
+# --- Step 4: pitch-correct the speech model's audio -------------------------
+
+# How quickly the corrected pitch moves from one syllable's note to the next.
+NOTE_TRANSITION_SECONDS = 0.04
+# Share of the voice's own wobble around its note that is kept (0 = flat tones).
+KEEP_WOBBLE = 0.5
+
+
+def correct_pitch(wav_bytes, weights_lines, plan):
+	"""
+	Move each syllable of a recited WAV onto the reciter's svara for it.
+
+	A speech model follows rhythm and manner well but not named notes, so its
+	own timing and voice are kept and only the pitch is replaced: the WAV is
+	cut into the new verse's syllables the same way a model recording is
+	(pauses, then the meter's beats), and the WORLD vocoder re-renders it with
+	each syllable's pitch set to the reference melody's note for that
+	position (a glide where the reference glides). The melody is moved as a
+	whole into the speaker's own register, so a low voice stays low.
+
+	Needs pyworld (local-only). Returns (WAV bytes, notes).
+	"""
+	import io
+	import librosa
+	import pyworld
+	import soundfile as sf
+
+	x, fs = sf.read(io.BytesIO(wav_bytes), dtype="float64")
+	if x.ndim > 1:
+		x = x.mean(axis=1)
+
+	# Where the new verse's syllables fall in the speaker's audio.
+	y = librosa.resample(x, orig_sr=fs, target_sr=SAMPLE_RATE) if fs != SAMPLE_RATE else x
+	f0_track, _, _ = librosa.pyin(y, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=SAMPLE_RATE, frame_length=2048, hop_length=HOP_LENGTH)
+	times = librosa.times_like(f0_track, sr=SAMPLE_RATE, hop_length=HOP_LENGTH)
+	segments = find_sung_segments(times, f0_track)
+	weights = "".join(weights_lines)
+	if not segments or len(segments) > len(weights):
+		raise ValueError(f"Could not find the syllables in the recited audio ({len(segments)} sung stretches).")
+	spans, _ = cut_into_syllables(segments, weights_lines)
+
+	# The target notes, reference svaras reused position by position, moved
+	# so that the melody's middle sits at the speaker's middle.
+	ref = plan.reference_syllables
+	ref_pitches = [p for r in ref for p in (r.pitch_start, r.pitch_end) if p]
+	speaker = f0_track[np.isfinite(f0_track)]
+	shift = float(np.median(speaker)) / float(np.median(ref_pitches))
+	sa_out = plan.sa_hz * shift
+
+	def target_hz(name):
+		octave = 0
+		if name.startswith("low "):
+			octave, name = -1, name[4:]
+		elif name.startswith("high "):
+			octave, name = 1, name[5:]
+		return sa_out * 2 ** ((SARGAM.index(name) + 12 * octave) / 12)
+
+	# WORLD analysis, then a new pitch line on WORLD's own frame grid.
+	f0, t = pyworld.harvest(x, fs, f0_floor=F0_MIN_HZ, f0_ceil=F0_MAX_HZ, frame_period=5.0)
+	sp = pyworld.cheaptrick(x, f0, t, fs)
+	ap = pyworld.d4c(x, f0, t, fs)
+	target = np.full_like(f0, np.nan)
+	for k, (start, end) in enumerate(spans):
+		svara = ref[k % len(ref)].svara
+		if not svara:
+			continue
+		parts = svara.split("→")
+		a, b = target_hz(parts[0]), target_hz(parts[-1])
+		inside = (t >= start) & (t < end)
+		mid = (start + end) / 2
+		# hold the first note for the first half, then glide to the second
+		frac = np.clip((t[inside] - mid) / max(end - mid, 1e-3), 0, 1)
+		target[inside] = a * (b / a) ** frac
+	# Syllables without a note keep the speaker's pitch, moved like the rest.
+	missing = np.isnan(target)
+	target[missing] = f0[missing]
+	# Smooth the steps between notes.
+	width = max(1, int(NOTE_TRANSITION_SECONDS / 0.005))
+	log_t = np.log(np.maximum(target, 1.0))
+	log_t = np.convolve(np.pad(log_t, width, mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), mode="same")[width:-width]
+	# Keep some of the voice's own wobble around its note.
+	voiced = f0 > 0
+	own = np.log(np.maximum(f0, 1.0))
+	own_smooth = np.convolve(np.pad(own, 20, mode="edge"), np.ones(41) / 41, mode="same")[20:-20]
+	new_f0 = np.where(voiced, np.exp(log_t + KEEP_WOBBLE * (own - own_smooth)), 0.0)
+
+	out = pyworld.synthesize(new_f0, sp, ap, fs, frame_period=5.0)
+	out = out / max(1e-9, np.abs(out).max()) * 0.9
+	buf = io.BytesIO()
+	sf.write(buf, out, fs, format="WAV")
+	notes = [f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
+	return buf.getvalue(), notes
+
+
 # --- Putting it together -----------------------------------------------------
 
 # SLP1 consonant letters (one letter per consonant, which makes regrouping simple).

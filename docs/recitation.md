@@ -12,7 +12,7 @@ The Dockerfiles never set that flag, and its libraries are not in
 ## Setup
 
 ```
-pip install librosa google-genai
+pip install librosa google-genai pyworld "setuptools<81"
 ./launch.sh --recite
 ```
 
@@ -66,6 +66,12 @@ the melody player, or a file you upload.
    worked in AI Studio, plus one line per pāda of
    `syllable (long|short, svara)`. The verse goes to Gemini in Devanagari;
    the WAV comes back and plays in the page.
+5. **Pitch-correct it.** Gemini follows the rhythm and manner but not the
+   named notes. So its WAV is cut into syllables the same way, and the WORLD
+   vocoder (pyworld) re-renders it with each syllable on the reciter's note
+   for that position, keeping Gemini's voice and timing. The melody is moved
+   as a whole into the voice's own register. Both versions play in the page.
+   pyworld still imports pkg_resources, hence setuptools below 81.
 
 ## Known limits
 

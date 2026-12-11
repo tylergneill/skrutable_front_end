@@ -82,7 +82,10 @@
 				</div>
 				<div id="recite_message"></div>
 				<pre id="recite_sargam" style="display:none"></pre>
-				<audio id="recite_audio" controls style="display:none"></audio>
+				<div id="recite_audio_row" style="display:none">
+					<div>Gemini: <audio id="recite_audio" controls></audio></div>
+					<div id="recite_corrected_row" style="display:none">Pitch-corrected onto the reciter's melody: <audio id="recite_corrected_audio" controls></audio></div>
+				</div>
 				<details id="recite_prompt_details" style="display:none">
 					<summary>Style prompt</summary>
 					<pre id="recite_prompt"></pre>
@@ -729,8 +732,16 @@
 			}
 			if (data.audio_wav_base64) {
 				player.src = "data:audio/wav;base64," + data.audio_wav_base64;
-				player.style.display = "";
-				player.play();
+				document.getElementById("recite_audio_row").style.display = "";
+				var corrected = document.getElementById("recite_corrected_audio");
+				if (data.corrected_wav_base64) {
+					corrected.src = "data:audio/wav;base64," + data.corrected_wav_base64;
+					document.getElementById("recite_corrected_row").style.display = "";
+					corrected.play();
+				} else {
+					document.getElementById("recite_corrected_row").style.display = "none";
+					player.play();
+				}
 			}
 		} catch (e) {
 			msg.textContent = "Recitation failed: " + e;

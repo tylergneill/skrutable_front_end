@@ -1140,8 +1140,9 @@ if RECITATION_ENABLED:
 		- "recite" (default): that prompt sent to Gemini; the WAV comes back
 		  (only the prompt if no GEMINI_API_KEY is set).
 
-		Returns JSON with style_prompt or sargam, notes, sa_hz, and
-		audio_wav_base64 (null unless Gemini was called).
+		Returns JSON with style_prompt or sargam, notes, sa_hz,
+		audio_wav_base64 (Gemini's audio, null unless Gemini was called) and
+		corrected_wav_base64 (that audio moved onto the reciter's melody).
 		"""
 		import base64
 		import recitation
@@ -1186,7 +1187,7 @@ if RECITATION_ENABLED:
 			except ValueError as e:
 				return jsonify({"error": str(e)}), 422
 
-		audio_b64 = None
+		audio_b64 = corrected_b64 = None
 		notes = list(plan.notes)
 		if action == "prompt":
 			pass
@@ -1200,12 +1201,23 @@ if RECITATION_ENABLED:
 			except Exception as e:
 				return jsonify({"error": f"Gemini failed: {e}", "style_prompt": plan.style_prompt, "notes": notes}), 502
 			audio_b64 = base64.b64encode(wav).decode("ascii")
+			# Gemini doesn't follow the named notes, so also move its audio
+			# onto the reciter's melody. Optional: skipped if pyworld is missing.
+			try:
+				fixed, fix_notes = recitation.correct_pitch(wav, recitation.scansion_lines(V, T)[1], plan)
+				corrected_b64 = base64.b64encode(fixed).decode("ascii")
+				notes += fix_notes
+			except ImportError:
+				notes.append("Install pyworld for a pitch-corrected version (see docs/recitation.md).")
+			except ValueError as e:
+				notes.append(f"No pitch-corrected version: {e}")
 
 		return jsonify({
 			"style_prompt": plan.style_prompt,
 			"notes": notes,
 			"sa_hz": round(plan.sa_hz, 1),
 			"audio_wav_base64": audio_b64,
+			"corrected_wav_base64": corrected_b64,
 		})
 
 
