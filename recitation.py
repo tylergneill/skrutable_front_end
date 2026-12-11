@@ -11,19 +11,22 @@ The idea, in three steps:
    where it moves between notes. `sargam_alignment` writes this out under
    the recording's own syllables.
 2. **Write a style prompt** for the new verse: its syllables, long or short
-   from Skrutable's scansion, each paired with the svara the reciter sang at
-   the same position in the meter. A shared meter is what makes this
-   position-for-position mapping valid.
+   from Skrutable's scansion, with the reciter's pauses, to be chanted on one
+   level note.
 3. **Ask Gemini's speech model** (gemini-3.8-flash-tts) to chant the new verse
-   with that style prompt, and hand back the WAV it returns.
+   with that style prompt.
+4. **Put the melody on.** Move each syllable of Gemini's level chant onto
+   the reciter's svara for that position (WORLD vocoder, via pyworld),
+   keeping Gemini's voice, pronunciation and timing. A shared meter is what
+   makes this position-for-position mapping valid.
 
 Steps 1 and 2 run fully locally and need no key; the prompt they produce can
 also be pasted into Google AI Studio by hand. Step 3 needs a Gemini API key in
 the GEMINI_API_KEY environment variable.
 
 This module is only imported when the server is started with
-`./launch.sh --recite` (see docs/recitation.md). Its two extra libraries,
-librosa and google-genai, are deliberately NOT in requirements.in, so the
+`./launch.sh --recite` (see docs/recitation.md). Its extra libraries,
+librosa, google-genai and pyworld, are deliberately NOT in requirements.in, so the
 Docker images and the public site never carry them.
 
 Why pYIN and not Spotify's Basic Pitch (which Unbraid uses): a recitation is a
@@ -416,38 +419,51 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None)
 
 # --- Step 2: write the style prompt ------------------------------------------
 
-def build_style_prompt(syllable_lines, weights_lines, svaras):
+def build_style_prompt(syllable_lines, weights_lines, yati=()):
 	"""
 	Write the style instruction for Gemini.
 
 	`syllable_lines` and `weights_lines` describe the NEW verse (from
-	Skrutable's scansion); `svaras` is the reference melody, one entry per
-	reference syllable, reused from the start where the new verse is longer
-	(a half-verse tune repeats for the second half).
+	Skrutable's scansion); `yati` lists the in-line pauses the reciter makes,
+	as the number of syllables before each.
 
-	The wording follows a prompt that worked well in AI Studio: an
-	overall manner, the long/short rule, then each line written out. This
-	function is the one place to change it.
+	Gemini follows rhythm and manner well but not named notes, so it is asked
+	to chant on one level note, and the melody is put on afterwards by
+	correct_pitch. A level voice is also easier to cut into syllables. The
+	wording follows a prompt that worked well in AI Studio: the manner, the
+	long/short rule, the pauses, then each line written out. This function is
+	the one place to change it.
 	"""
+	stops = set(yati)
 	lines_out = []
-	position = 0
 	for syls, weights in zip(syllable_lines, weights_lines):
 		parts = []
-		for k, (syl, w) in enumerate(zip(syls, weights)):
-			svara = svaras[position % len(svaras)] if svaras else ""
-			length = "long" if w == "g" else "short"
-			parts.append(f"{syl} ({length}{', ' + svara if svara else ''})")
-			position += 1
+		for k, (syl, w) in enumerate(zip(syls, weights), start=1):
+			parts.append(f"{syl} ({'long' if w == 'g' else 'short'})")
+			if k in stops and k < len(syls):
+				parts.append("(breath)")
 		lines_out.append(" · ".join(parts))
 	numbered = "\n".join(f"Line {i + 1}: {line}" for i, line in enumerate(lines_out))
+	rhythm = ""
+	if len(set(weights_lines)) == 1:
+		beats = []
+		for k, w in enumerate(weights_lines[0], start=1):
+			beats.append("DUM" if w == "g" else "da")
+			if k in stops and k < len(weights_lines[0]):
+				beats.append("—")
+		rhythm = f"Every line has the same rhythm: {' '.join(beats)}\n\n"
+	breath = (
+		f"Take a short breath after syllable {', '.join(str(n) for n in sorted(stops))} of each line, and pause "
+		if stops else "Pause "
+	)
 	return (
 		"Chant this Sanskrit verse slowly and steadily, like a pandit reciting a stotra, "
-		"following the melody given below. A long syllable gets two beats, a short syllable "
-		"gets one. Keep the beat even and never rush the short syllables. Pause briefly where "
-		"the text breaks a line, and longer at the end of each half-verse.\n\n"
-		"Each syllable is listed with its length and the svara (sargam note, relative to the "
-		"reciter's Sa) to sing it on. Lowercase re, ga, dha, ni are komal; an arrow means "
-		"glide from one note to the next within the syllable.\n\n"
+		"but entirely on one single steady note: keep the pitch level from the first syllable "
+		"to the last, with no melody, no rise and fall, and no vibrato. "
+		"A long syllable gets two beats, a short syllable gets one. Keep the beat even and never "
+		"rush the short syllables. "
+		f"{breath}at the end of each line, longer at the end of each half-verse.\n\n"
+		f"{rhythm}"
 		f"{numbered}"
 	)
 
@@ -634,14 +650,17 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None)
 	else:
 		ref_weights_lines = weights_lines
 		notes.append("No text for the recording was given, so it was cut up using this verse's own scansion.")
-	syllables, sa_hz, coverage, n_segments, _ = hear_reference(
+	syllables, sa_hz, coverage, n_segments, pause_after = hear_reference(
 		audio_path, ref_weights_lines, reference_given=reference_V is not None, sa_hz=sa_hz,
 	)
 	notes.append(f"Took the recording to cover the {coverage}: {len(syllables)} syllables in {n_segments} sung stretches.")
 	unvoiced = sum(1 for s in syllables if not s.svara)
 	if unvoiced:
 		notes.append(f"{unvoiced} syllable(s) had no clear pitch and were left without a svara.")
-	prompt = build_style_prompt(syllable_lines, weights_lines, [s.svara for s in syllables])
+	# The reciter's in-line pauses (yati), counted within the first line.
+	first = len(ref_weights_lines[0])
+	yati = [i + 1 for i in pause_after if i < first - 1]
+	prompt = build_style_prompt(syllable_lines, weights_lines, yati)
 	return RecitationPlan(
 		style_prompt=prompt, sa_hz=sa_hz, reference_syllables=syllables,
 		coverage=coverage, notes=notes,

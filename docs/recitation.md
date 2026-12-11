@@ -65,21 +65,20 @@ the melody player, or a file chosen under Options.
    nearest of those notes, and a syllable whose halves differ is a glide
    ("low Ni→Sa").
 4. **Build the prompt and synthesize.** The prompt follows the wording that
-   worked in AI Studio, plus one line per pāda of
-   `syllable (long|short, svara)`. The verse goes to Gemini in Devanagari;
-   the WAV comes back and plays in the page.
-5. **Pitch-correct it.** Gemini follows the rhythm and manner but not the
-   named notes. So its WAV is cut into syllables the same way, and the WORLD
-   vocoder (pyworld) re-renders it with each syllable on the reciter's note
+   worked in AI Studio, plus one line per pāda of `syllable (long|short)`
+   with the reciter's breaths. Gemini is asked to chant on one level note:
+   it doesn't follow named notes anyway, and a level voice is easier to cut
+   into syllables. The verse goes to Gemini in Devanagari.
+5. **Put the melody on.** Gemini's WAV is cut into syllables the same way,
+   and the WORLD vocoder (pyworld) re-renders it with each syllable on the reciter's note
    for that position, keeping Gemini's voice and timing. The melody is moved
    as a whole into the voice's own register. Both versions play in the page.
    pyworld still imports pkg_resources, hence setuptools below 81.
 
 ## Known limits
 
-- The Gemini call has not been tested from the development container (no key
-  there); the prompt path has, on the repo's śārdūlavikrīḍita and
-  mandākrāntā recordings.
+- Gemini reliably keeps the rhythm and pronunciation but not named notes,
+  which is why the melody is put on afterwards.
 - A recording with speech or an intro before the verse (e.g. H.V. Nagaraja
   Rao's) gives too many stretches and a poor cut. Trimming it, or giving its
   text, would help.
