@@ -1119,7 +1119,11 @@ def inject_recitation_flag():
 	if not RECITATION_ENABLED:
 		return {"recitation_available": False}
 	import recitation
-	return {"recitation_available": True, "recitation_voices": recitation.VOICES}
+	return {
+		"recitation_available": True, "recitation_voices": recitation.VOICES,
+		# whether a key on the server (.env) can stand in for the user's own
+		"recitation_server_key": bool(os.environ.get("GEMINI_API_KEY")),
+	}
 
 if RECITATION_ENABLED:
 
@@ -1142,12 +1146,16 @@ if RECITATION_ENABLED:
 		Form fields: input_text, from_scheme; the recording, either melody_key
 		(the meter's HK label, as the melody player uses it) with reciter, or
 		an uploaded file `recording`; and optionally reference_text (the words
-		the recording sings), voice, and action "prompt" to skip Gemini.
-		Without GEMINI_API_KEY only the prompt comes back.
+		the recording sings), voice, api_key (the user's own Gemini key, used
+		for this request only and never stored; GEMINI_API_KEY on the server
+		is the fallback), and action "prompt" to skip Gemini. With no key at
+		all, only the prompt comes back.
 
 		Returns JSON with style_prompt, notes, sa_hz,
-		audio_wav_base64 (Gemini's audio, null unless Gemini was called) and
-		corrected_wav_base64 (that audio moved onto the reciter's melody).
+		audio_wav_base64 (Gemini's audio, null unless Gemini was called),
+		corrected_wav_base64 (that audio moved onto the reciter's melody),
+		sargam (the reciter's svaras under this verse's syllables, as text) and
+		graph (pitch per syllable for the page's graph; see pitch_graph).
 		"""
 		import base64
 		import recitation
@@ -1194,15 +1202,20 @@ if RECITATION_ENABLED:
 
 		audio_b64 = corrected_b64 = None
 		notes = list(plan.notes)
+		syllable_lines, weights_lines = recitation.scansion_lines(V, T)
+		detail = {}  # filled by correct_pitch, for the graph
 		if action == "prompt":
 			pass
-		elif not os.environ.get("GEMINI_API_KEY"):
-			notes.append("No GEMINI_API_KEY is set, so only the prompt was made. It can be pasted into AI Studio.")
+		elif not (form.get("api_key", "").strip() or os.environ.get("GEMINI_API_KEY")):
+			notes.append("No Gemini API key was given, so only the prompt was made. It can be pasted into AI Studio.")
 		else:
 			# Gemini gets the verse in Devanagari, one line per pāda.
 			verse_dev = T.transliterate(V.text_cleaned, from_scheme=from_scheme, to_scheme="DEV")
 			try:
-				wav = recitation.synthesize(verse_dev, plan.style_prompt, voice=form.get("voice") or recitation.DEFAULT_VOICE)
+				wav = recitation.synthesize(
+					verse_dev, plan.style_prompt, voice=form.get("voice") or recitation.DEFAULT_VOICE,
+					api_key=form.get("api_key", "").strip() or None,
+				)
 			except Exception as e:
 				return jsonify({"error": f"Gemini failed: {e}", "style_prompt": plan.style_prompt, "notes": notes}), 502
 			audio_b64 = base64.b64encode(wav).decode("ascii")
@@ -1226,7 +1239,7 @@ if RECITATION_ENABLED:
 						"melody_key": form.get("melody_key", ""), "reciter": form.get("reciter", ""),
 						"reference_text": reference_text, "voice": form.get("voice") or recitation.DEFAULT_VOICE,
 					}, f, ensure_ascii=False, indent=1)
-				fixed, fix_notes = recitation.correct_pitch(wav, recitation.scansion_lines(V, T)[1], plan)
+				fixed, fix_notes = recitation.correct_pitch(wav, weights_lines, plan, detail=detail)
 				with open(os.path.join(take, "corrected.wav"), "wb") as f:
 					f.write(fixed)
 				print(f"[recite] saved this take in {take}", file=sys.stderr)
@@ -1243,6 +1256,8 @@ if RECITATION_ENABLED:
 			"sa_hz": round(plan.sa_hz, 1),
 			"audio_wav_base64": audio_b64,
 			"corrected_wav_base64": corrected_b64,
+			"sargam": recitation.sargam_for_verse(plan, syllable_lines, weights_lines),
+			"graph": recitation.pitch_graph(plan, syllable_lines, weights_lines, detail),
 		})
 
 

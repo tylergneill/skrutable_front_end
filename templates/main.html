@@ -60,17 +60,43 @@
 			</div>
 			{% if recitation_available %}
 			<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md.
-			     Same shape as the row above: a player, then a labelled select. -->
+			     Same shape as the row above: a player, then labelled fields. The key,
+			     like the OCR page's, is sent with each request and never stored. -->
 			<div class="melody-player" id="recitePlayer">
 				<audio id="recite_audio" controls></audio>
 				<div>
-					<label for="recite_voice">AI Recitation in Voice</label>
+					<label for="recite_voice">Gemini voice</label>
 					<select id="recite_voice">
 						{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
 					</select>
 				</div>
-				<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite</button>
+				<div>
+					<label for="recite_api_key">Gemini API key</label>
+					<input type="password" id="recite_api_key" class="form-control" autocomplete="off"
+					       placeholder="{{ 'Set on the server; or enter yours' if recitation_server_key else 'Enter your Gemini API key' }}">
+				</div>
+				<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite this verse in the selected melody (AI)</button>
 				<span id="recite_message"></span>
+			</div>
+			<!-- What went into the recitation, closed by default; filled by reciteVerse(). -->
+			<div id="recite_details" style="display:none;">
+				<details class="recite-detail">
+					<summary>Pitch graph</summary>
+					<div class="recite-legend">
+						<span class="ref">— reciter's recording</span>
+						<span class="before">- - Gemini as it came back</span>
+						<span class="after">— Gemini re-pitched</span>
+					</div>
+					<div id="recite_graph"></div>
+				</details>
+				<details class="recite-detail">
+					<summary>Prompt sent to Gemini</summary>
+					<pre id="recite_prompt"></pre>
+				</details>
+				<details class="recite-detail">
+					<summary>Sargam</summary>
+					<pre id="recite_sargam"></pre>
+				</details>
 			</div>
 			{% endif %}
 		</form>
@@ -685,6 +711,7 @@
 			fd.append("melody_key", currentMelodyKey);
 			fd.append("reciter", melodySelectElement.value);
 			fd.append("voice", document.getElementById("recite_voice").value);
+			fd.append("api_key", document.getElementById("recite_api_key").value.trim());
 			var resp = await fetch("/api/recite", {method: "POST", body: fd});
 			var data = await resp.json();
 			var wav = data.corrected_wav_base64 || data.audio_wav_base64;
@@ -695,11 +722,64 @@
 			// Say something only when the reciter's melody could not be put on.
 			if (data.error) msg.textContent = data.error;
 			else if (!data.corrected_wav_base64) msg.textContent = (data.notes || []).join(" ");
+			showReciteDetails(data);
 		} catch (e) {
 			msg.textContent = "Recitation failed: " + e;
 		} finally {
 			setButtonLoading(btn, false);
 		}
+	}
+
+	// Fill the three fold-out sections from /api/recite's answer.
+	function showReciteDetails(data) {
+		var box = document.getElementById("recite_details");
+		if (!data.style_prompt) { box.style.display = "none"; return; }
+		document.getElementById("recite_prompt").textContent = data.style_prompt;
+		document.getElementById("recite_sargam").textContent = data.sargam || "";
+		drawPitchGraph(document.getElementById("recite_graph"), data.graph);
+		box.style.display = "";
+	}
+
+	// One SVG per line of the verse, one column per syllable. Each curve
+	// (reciter, Gemini before, Gemini after) is in semitones from its own
+	// median, so different registers and speeds line up column by column.
+	function drawPitchGraph(el, graph) {
+		el.innerHTML = "";
+		if (!graph || !graph.lines) return;
+		var NS = "http://www.w3.org/2000/svg";
+		var colW = 44, h = 150, top = 8, bottom = 38, lo = -8, hi = 7;
+		function y(st) { return top + (hi - Math.max(lo, Math.min(hi, st))) / (hi - lo) * (h - top - bottom); }
+		function mk(tag, attrs, text) {
+			var e = document.createElementNS(NS, tag);
+			for (var k in attrs) e.setAttribute(k, attrs[k]);
+			if (text !== undefined) e.textContent = text;
+			return e;
+		}
+		graph.lines.forEach(function (line) {
+			var w = colW * line.length;
+			var svg = mk("svg", {width: w, height: h, viewBox: "0 0 " + w + " " + h, "class": "recite-graph-line"});
+			line.forEach(function (syl, k) {
+				svg.appendChild(mk("line", {x1: k * colW, x2: k * colW, y1: top, y2: h - bottom, "class": "grid"}));
+				svg.appendChild(mk("text", {x: k * colW + colW / 2, y: h - bottom + 14, "class": "syl"}, syl.text));
+				svg.appendChild(mk("text", {x: k * colW + colW / 2, y: h - bottom + 28, "class": "wt"}, syl.weight === "g" ? "—" : "◡"));
+			});
+			["ref", "before", "after"].forEach(function (key) {
+				// a path broken wherever the curve has no pitch
+				var d = "", pen = false;
+				line.forEach(function (syl, k) {
+					var c = syl[key];
+					if (!c) { pen = false; return; }
+					c.forEach(function (v, i) {
+						if (v === null) { pen = false; return; }
+						var x = k * colW + (i + 0.5) / c.length * colW;
+						d += (pen ? " L" : " M") + x.toFixed(1) + " " + y(v).toFixed(1);
+						pen = true;
+					});
+				});
+				if (d) svg.appendChild(mk("path", {d: d, "class": key}));
+			});
+			el.appendChild(svg);
+		});
 	}
 	{% endif %}
 
@@ -715,6 +795,8 @@
 		document.getElementById("melodyPlayer").classList.remove("visible");
 		var r = document.getElementById("recitePlayer");
 		if (r) r.classList.remove("visible");
+		var d = document.getElementById("recite_details");
+		if (d) d.style.display = "none";
 	}
 
 	// --- Upload view functions ---

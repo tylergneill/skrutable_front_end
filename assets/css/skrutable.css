@@ -750,6 +750,43 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 	max-width: 300px;
 }
 
+/* AI recitation details (local-only, ./launch.sh --recite) */
+.recite-detail {
+	margin: 0.25rem 0;
+}
+
+.recite-detail summary {
+	cursor: pointer;
+}
+
+.recite-detail pre {
+	background: var(--pre-bg);
+	padding: 0.5rem;
+	white-space: pre;
+	overflow-x: auto;
+}
+
+#recite_graph {
+	overflow-x: auto;
+}
+
+.recite-graph-line {
+	display: block;
+	margin: 0.25rem 0;
+}
+
+.recite-graph-line .grid { stroke: var(--input-border); stroke-width: 0.5; }
+.recite-graph-line text { fill: var(--main-text); font-size: 11px; text-anchor: middle; }
+.recite-graph-line path { fill: none; stroke-linejoin: round; }
+.recite-graph-line .ref { stroke: #c0392b; stroke-width: 2.2; }
+.recite-graph-line .before { stroke: #999; stroke-width: 1.4; stroke-dasharray: 4 3; }
+.recite-graph-line .after { stroke: #2c6fbb; stroke-width: 1.4; }
+
+.recite-legend span { margin-right: 1rem; font-size: 0.85rem; }
+.recite-legend .ref { color: #c0392b; }
+.recite-legend .before { color: #999; }
+.recite-legend .after { color: #2c6fbb; }
+
 /* === Page content (about, help, etc.) === */
 .page-content {
 	max-width: 950px;

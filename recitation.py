@@ -134,6 +134,8 @@ class RecitationPlan:
 	# unsung), so correct_pitch can copy the reciter's actual curve.
 	reference_times: np.ndarray | None = None
 	reference_f0: np.ndarray | None = None
+	# Indices of the reference syllables that a pause follows.
+	reference_pauses: list[int] = field(default_factory=list)
 
 
 # --- Step 1: hear the model recording ----------------------------------------
@@ -932,7 +934,7 @@ def write_wav_bytes(x, fs):
 	return buf.getvalue()
 
 
-def correct_pitch(wav_bytes, weights_lines, plan):
+def correct_pitch(wav_bytes, weights_lines, plan, detail=None):
 	"""
 	Move each syllable of a recited WAV onto the reciter's svara for it.
 
@@ -944,7 +946,9 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	position (a glide where the reference glides). The melody is moved as a
 	whole into the speaker's own register, so a low voice stays low.
 
-	Needs pyworld (local-only). Returns (WAV bytes, notes).
+	Needs pyworld (local-only). Returns (WAV bytes, notes). If `detail` is a
+	dict, the syllable cut and the pitch before and after are put in it (keys
+	spans, before, after: lists and Tracks) for pitch_graph.
 	"""
 	import pyworld
 
@@ -1063,6 +1067,8 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	print(f"[recite] {len(spans) - misses} of {len(spans)} syllables within 100 cents of the reciter's (median) pitch", file=sys.stderr)
 	print("\n".join("[recite]   " + r for r in report), file=sys.stderr)
 
+	if detail is not None:
+		detail.update(spans=spans, before=track, after=out_track)
 	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
 	return wav_out, notes
 
@@ -1142,12 +1148,41 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None)
 	return RecitationPlan(
 		style_prompt=prompt, sa_hz=sa_hz, reference_syllables=syllables,
 		coverage=coverage, notes=notes, reference_times=ref_times, reference_f0=ref_f0,
+		reference_pauses=list(pause_after),
 	)
 
 
 def _width(text):
 	"""Printed width of a string, not counting combining marks."""
 	return sum(1 for ch in text if not unicodedata.combining(ch))
+
+
+def _sargam_rows(syllable_lines, weights_lines, svaras, pauses, times=None):
+	"""
+	Three aligned rows per line (syllables, – or ◡, svaras), with | after each
+	syllable that a pause follows. `svaras` and `pauses` (a set of indices)
+	count syllables through the whole verse; `times`, if given, holds each
+	syllable's (start, end) for the line headings.
+	"""
+	blocks = []
+	i = 0
+	for n, (syls, weights) in enumerate(zip(syllable_lines, weights_lines), start=1):
+		rows = ([], [], [])
+		first = i
+		for k, (syl, w) in enumerate(zip(syls, weights)):
+			cells = (syl, "–" if w == "g" else "◡", svaras[i] or "?")
+			width = max(_width(c) for c in cells)
+			for row, cell in zip(rows, cells):
+				row.append(cell + " " * (width - _width(cell)))
+			if i in pauses and k != len(syls) - 1:  # line ends need no mark
+				for row in rows:
+					row.append("|")
+			i += 1
+		heading = f"Line {n}"
+		if times:
+			heading += f"  ({times[first][0]:.1f}–{times[i - 1][1]:.1f} s)"
+		blocks.append(heading + "\n" + "\n".join("  ".join(r).rstrip() for r in rows))
+	return "\n\n".join(blocks)
 
 
 def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
@@ -1164,30 +1199,79 @@ def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
 	syllables, sa_hz, _, n_segments, pause_after, _track, _cut = hear_reference(
 		audio_path, weights_lines, reference_given=True, sa_hz=sa_hz,
 	)
-	pauses = set(pause_after)
-	blocks = []
-	i = 0
-	for n, (syls, weights) in enumerate(zip(syllable_lines, weights_lines), start=1):
-		rows = ([], [], [])
-		for k, (syl, w) in enumerate(zip(syls, weights)):
-			svara = syllables[i].svara or "?"
-			cells = (syl, "–" if w == "g" else "◡", svara)
-			width = max(_width(c) for c in cells)
-			for row, cell in zip(rows, cells):
-				row.append(cell + " " * (width - _width(cell)))
-			if i in pauses and k != len(syls) - 1:  # line ends need no mark
-				for row in rows:
-					row.append("|")
-			i += 1
-		start, end = syllables[i - len(syls)].start, syllables[i - 1].end
-		blocks.append(f"Line {n}  ({start:.1f}–{end:.1f} s)\n" + "\n".join("  ".join(r).rstrip() for r in rows))
+	text = _sargam_rows(
+		syllable_lines, weights_lines, [s.svara for s in syllables], set(pause_after),
+		times=[(s.start, s.end) for s in syllables],
+	)
 	notes = [
 		f"Sa taken as {sa_hz:.0f} Hz, the note sung most; {n_segments} sung stretches.",
 	]
 	unvoiced = sum(1 for s in syllables if not s.svara)
 	if unvoiced:
 		notes.append(f"{unvoiced} syllable(s) had no clear pitch (shown as ?).")
-	return "\n\n".join(blocks), sa_hz, notes
+	return text, sa_hz, notes
+
+
+def sargam_for_verse(plan, syllable_lines, weights_lines):
+	"""
+	The reciter's svaras written under the NEW verse's syllables, position by
+	position as correct_pitch uses them (a recording of half the verse is
+	reused for the rest), with | where the reciter pauses.
+	"""
+	ref = plan.reference_syllables
+	n = sum(len(w) for w in weights_lines)
+	svaras = [ref[k % len(ref)].svara for k in range(n)]
+	pauses = {k for k in range(n) if (k % len(ref)) in set(plan.reference_pauses)}
+	return f"Sa = {plan.sa_hz:.0f} Hz in the recording.\n\n" + _sargam_rows(syllable_lines, weights_lines, svaras, pauses)
+
+
+def pitch_graph(plan, syllable_lines, weights_lines, detail=None, points=12):
+	"""
+	Data for the page's pitch graph: for each syllable of the new verse, the
+	reciter's pitch over the matching syllable of the recording ("ref") and,
+	when a recitation was made, Gemini's pitch before ("before") and after
+	("after") the correction (`detail` as filled by correct_pitch). Each is
+	`points` samples across the syllable, in semitones from that curve's
+	median over the verse (None where unvoiced), so curves sung in different
+	registers and at different speeds line up column by column.
+	"""
+	ref = plan.reference_syllables
+	n = sum(len(w) for w in weights_lines)
+
+	def sample(times, f0, start, end):
+		u = np.linspace(start, end, points, endpoint=False) + (end - start) / (2 * points)
+		idx = np.clip(np.searchsorted(times, u), 0, len(times) - 1)
+		return f0[idx]
+
+	def curves(times, f0, spans):
+		raw = [sample(times, f0, a, b) for a, b in spans]
+		voiced = np.concatenate(raw)
+		voiced = voiced[np.isfinite(voiced)]
+		mid = float(np.median(voiced)) if len(voiced) else 1.0
+		return [
+			[None if not np.isfinite(v) else round(12 * math.log2(v / mid), 2) for v in c]
+			for c in raw
+		]
+
+	ref_spans = [(ref[k % len(ref)].start, ref[k % len(ref)].end) for k in range(n)]
+	ref_c = curves(plan.reference_times, plan.reference_f0, ref_spans) if plan.reference_f0 is not None else [None] * n
+	before = after = [None] * n
+	if detail and detail.get("spans"):
+		spans = detail["spans"][:n]
+		before = curves(detail["before"].times, detail["before"].f0, spans)
+		after = curves(detail["after"].times, detail["after"].f0, spans)
+	lines, k = [], 0
+	for syls, weights in zip(syllable_lines, weights_lines):
+		row = []
+		for syl, w in zip(syls, weights):
+			row.append({
+				"text": syl, "weight": w, "svara": ref[k % len(ref)].svara,
+				"ref": ref_c[k], "before": before[k] if k < len(before) else None,
+				"after": after[k] if k < len(after) else None,
+			})
+			k += 1
+		lines.append(row)
+	return {"lines": lines}
 
 
 def recording_path(assets_dir, meter_label_hk, reciter):

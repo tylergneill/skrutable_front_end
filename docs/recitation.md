@@ -17,8 +17,10 @@ pip install -r requirements-recite.txt
 ./launch.sh --recite
 ```
 
-The Gemini key goes in `.env` at the repo root (gitignored), which
-`--recite` loads:
+Each user can enter their own Gemini API key in the recite row, as on the
+OCR page: it is sent with that request only and never stored. For your own
+machine, a key in `.env` at the repo root (gitignored), which `--recite`
+loads, stands in when the field is empty:
 
 ```
 GEMINI_API_KEY="..."
@@ -27,10 +29,23 @@ GEMINI_API_KEY="..."
 An exported `GEMINI_API_KEY` works too.
 
 With `--recite`, a second row appears under the melody player, laid out
-like it: a player, a voice select ("AI Recitation in Voice") and a Recite
-button. Recite has Gemini chant the verse in the main text box and plays it
-on the melody of the reciter picked in the row above. Nothing else is shown
-unless something fails. Without a key, nothing plays and the row says so.
+like it: a player, a "Gemini voice" select, a "Gemini API key" field and a
+"Recite this verse in the selected melody (AI)" button. The button has
+Gemini chant the verse in the main text box and plays it on the melody of
+the reciter picked in the row above. Without any key, nothing plays and the
+row says so.
+
+Under it, three sections open on demand, all filled from the same answer:
+
+- **Pitch graph:** one column per syllable of the verse, with the reciter's
+  pitch on the matching syllable of the recording (red), Gemini's chant as it
+  came back (gray, dashed) and after re-pitching (blue), each in semitones
+  from its own median. Drawn in the page as SVG, from `pitch_graph`.
+- **Prompt sent to Gemini:** the style prompt, which can also be pasted into
+  Google AI Studio by hand.
+- **Sargam:** the reciter's svaras written under this verse's syllables,
+  position by position as they are used (`sargam_for_verse`), with | where
+  the reciter pauses.
 
 `/api/recite` still takes an uploaded recording (`recording`) and its text
 (`reference_text`), and `sargam_alignment` in recitation.py writes a
