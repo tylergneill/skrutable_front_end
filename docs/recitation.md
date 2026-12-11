@@ -26,21 +26,16 @@ GEMINI_API_KEY="..."
 An exported `GEMINI_API_KEY` works too.
 
 The panel appears under the melody player whenever the server runs with
-`--recite`. It works on one single-voice recording: the reciter picked in
-the melody player, or a file chosen under Options.
+`--recite`. Its model is one single-voice recording: the reciter picked in
+the melody player, or a file chosen under Options. `sargam_alignment` in
+recitation.py writes a recording's melody under its syllables, for working
+out melodies offline.
 
-- **Sargam** writes the recording's melody under its syllables: each line as
-  syllables, long (–) or short (◡), and svaras, with | at the reciter's
-  pauses. The syllables come from the Options text box, or else from the
-  verse in the main text box.
 - **Recite with Gemini** asks Gemini to chant the verse in the main text box
   in the recording's style, and plays two versions: Gemini as sung, and the
   same audio moved onto the reciter's melody. The style prompt sent is shown
   below them. Without a key, only the prompt comes back, which can be
   pasted into AI Studio.
-- **Sa (Hz)**, under Options, fixes the reciter's Sa when the guess is
-  wrong. A wrong Sa shifts every name by the same interval; the melody's
-  shape stays right.
 
 ## How it works (`recitation.py`)
 

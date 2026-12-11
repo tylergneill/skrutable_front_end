@@ -1126,21 +1126,15 @@ if RECITATION_ENABLED:
 	@app.route('/api/recite', methods=["POST"])
 	def api_recite():
 		"""
-		Work with one single-voice recording of a verse.
+		Recite input_text in the style of one single-voice model recording.
 
-		Form fields: input_text, from_scheme; the recording,
-		either melody_key (the meter's HK label, as the melody player uses it)
-		with reciter, or an uploaded file `recording`; and optionally
-		reference_text (the words the recording sings), voice, sa_hz (to fix
-		the reciter's Sa), and action:
+		Form fields: input_text, from_scheme; the recording, either melody_key
+		(the meter's HK label, as the melody player uses it) with reciter, or
+		an uploaded file `recording`; and optionally reference_text (the words
+		the recording sings), voice, and action "prompt" to skip Gemini.
+		Without GEMINI_API_KEY only the prompt comes back.
 
-		- "sargam": the recording's melody written out under its syllables.
-		  Its syllables come from reference_text, else from input_text.
-		- "prompt": the Gemini style prompt for reciting input_text.
-		- "recite" (default): that prompt sent to Gemini; the WAV comes back
-		  (only the prompt if no GEMINI_API_KEY is set).
-
-		Returns JSON with style_prompt or sargam, notes, sa_hz,
+		Returns JSON with style_prompt, notes, sa_hz,
 		audio_wav_base64 (Gemini's audio, null unless Gemini was called) and
 		corrected_wav_base64 (that audio moved onto the reciter's melody).
 		"""
@@ -1150,9 +1144,8 @@ if RECITATION_ENABLED:
 		action = form.get("action", "recite")
 		input_text = form.get("input_text", "").strip()
 		reference_text = form.get("reference_text", "").strip()
-		sa_hz = float(form["sa_hz"]) if form.get("sa_hz", "").strip() else None
 		upload = request.files.get("recording")
-		if not input_text and not (action == "sargam" and reference_text):
+		if not input_text:
 			return jsonify({"error": "Need a verse in the text box."}), 400
 
 		with tempfile.TemporaryDirectory() as tmp:
@@ -1172,18 +1165,13 @@ if RECITATION_ENABLED:
 				return scheme, MI.identify_meter(text, from_scheme=scheme)
 
 			try:
-				if action == "sargam":
-					_, sung_V = scan(reference_text or input_text)
-					text, found_sa, notes = recitation.sargam_alignment(sung_V, audio_path, T, sa_hz=sa_hz)
-					return jsonify({"sargam": text, "notes": [f"Meter: {sung_V.meter_label}."] + notes, "sa_hz": round(found_sa, 1)})
-
 				from_scheme, V = scan(input_text)
 				if not (upload and upload.filename):
 					meter_label_hk = T.transliterate(V.meter_label.split(" ")[0], from_scheme="IAST", to_scheme="HK")
 					if meter_label_hk != form.get("melody_key"):
 						return jsonify({"error": f"This verse reads as {V.meter_label}, but the recording is {form.get('melody_key')}."}), 400
 				reference_V = scan(reference_text)[1] if reference_text else None
-				plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V, sa_hz=sa_hz)
+				plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V)
 			except ValueError as e:
 				return jsonify({"error": str(e)}), 422
 

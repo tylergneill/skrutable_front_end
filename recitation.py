@@ -674,7 +674,9 @@ def _width(text):
 
 def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
 	"""
-	A recording's melody written out under its own syllables.
+	A recording's melody written out under its own syllables. Not used by
+	the web app; kept for working out melodies offline, e.g.
+	`sargam_alignment(MI.identify_meter(text), "clip.mp3", T)[0]`.
 
 	`V` is Skrutable's result for the verse the recording sings. Returns
 	(text, sa_hz, notes): for each line, three aligned rows of syllables,
