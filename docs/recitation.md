@@ -50,6 +50,19 @@ recording's melody under its syllables, both for working offline.
    verse into the optional box makes the cut use its real syllables. When
    every line has the same pattern, the lines vote on where the in-line
    pause (yati) falls.
+
+   A second cut finds the syllable edges in the audio itself (consonants,
+   loudness dips, pauses), as for Gemini's audio in step 5, with pauses
+   preferred at line ends. Without the recording's text, syllables whose
+   length may differ from the new verse's are left free: each line's last,
+   each upajāti line's first, and in anuṣṭubh all but the fifth to seventh.
+   The two cuts are then checked against each other with no ground truth:
+   chant repeats its tune line by line (all lines alike, or odd and even
+   lines alike), so in a right cut each line's syllable pitches correlate
+   with its twin line's. The cut whose lines agree better is kept, and the
+   score goes to the terminal. Over the 18 recordings of anuṣṭubh, upajāti,
+   vasantatilakā and śārdūlavikrīḍita, the mean score went from 0.60 (beats
+   cut alone) to 0.72, and no recording scored lower.
 3. **Name the svaras.** A chanting voice wanders up to half a semitone
    around each note and slides between notes, so naming each pitch by its
    nearest semitone splits one note into two names. Instead, all the sung
