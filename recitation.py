@@ -537,7 +537,18 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	weights = "".join(weights_lines)
 	if not segments or len(segments) > len(weights):
 		raise ValueError(f"Could not find the syllables in the recited audio ({len(segments)} sung stretches).")
-	spans, _ = cut_into_syllables(segments, weights_lines)
+	spans, pause_after = cut_into_syllables(segments, weights_lines)
+	# What the voice actually did, for judging the cut: stretch lengths and
+	# where the pauses were taken (syllable counts within each line).
+	line_starts = np.cumsum([0] + [len(w) for w in weights_lines])
+	def at(i):
+		line = int(np.searchsorted(line_starts, i, side="right")) - 1
+		return f"{line + 1}.{i - line_starts[line] + 1}"
+	timing = (
+		f"Gemini's audio: {len(segments)} sung stretches "
+		f"({', '.join(f'{e - b:.1f}' for b, e in segments)} s), pauses read after line.syllable "
+		f"{', '.join(at(i) for i in pause_after) or 'none'}."
+	)
 
 	# The target notes, reference svaras reused position by position, moved
 	# so that the melody's middle sits at the speaker's middle.
@@ -588,7 +599,7 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	out = out / max(1e-9, np.abs(out).max()) * 0.9
 	buf = io.BytesIO()
 	sf.write(buf, out, fs, format="WAV")
-	notes = [f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
+	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
 	return buf.getvalue(), notes
 
 
