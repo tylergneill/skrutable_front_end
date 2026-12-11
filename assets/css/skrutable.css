@@ -743,14 +743,38 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 }
 
 .melody-player audio {
-	max-width: 300px;
+	/* A fixed width, so the controls of every player row start at the same place. */
+	width: 300px;
+	flex-shrink: 0;
 }
 
 .melody-player select {
 	max-width: 300px;
 }
 
-/* AI recitation details (local-only, ./launch.sh --recite) */
+/* AI recitation row (local-only, ./launch.sh --recite) */
+.recite-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6rem;
+}
+
+.recite-fields {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6rem 1.5rem;
+}
+
+#recite_api_key {
+	width: 15rem;
+}
+
+#recite_message {
+	margin-left: 0.75rem;
+}
+
+/* AI recitation details */
 .recite-detail {
 	margin: 0.25rem 0;
 }

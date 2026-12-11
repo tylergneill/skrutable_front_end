@@ -64,19 +64,27 @@
 			     like the OCR page's, is sent with each request and never stored. -->
 			<div class="melody-player" id="recitePlayer">
 				<audio id="recite_audio" controls></audio>
-				<div>
-					<label for="recite_voice">Gemini voice</label>
-					<select id="recite_voice">
-						{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
-					</select>
+				<!-- Fields on one line, the button under them; both start where the
+				     row above starts its label, because the players are the same width. -->
+				<div class="recite-controls">
+					<div class="recite-fields">
+						<div>
+							<label for="recite_voice">Gemini voice</label>
+							<select id="recite_voice">
+								{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+							</select>
+						</div>
+						<div>
+							<label for="recite_api_key">Gemini API key</label>
+							<input type="password" id="recite_api_key" autocomplete="off"
+							       placeholder="{{ 'Set on server, or enter yours' if recitation_server_key else 'Enter your key' }}">
+						</div>
+					</div>
+					<div>
+						<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite this verse in the selected melody (AI)</button>
+						<span id="recite_message"></span>
+					</div>
 				</div>
-				<div>
-					<label for="recite_api_key">Gemini API key</label>
-					<input type="password" id="recite_api_key" class="form-control" autocomplete="off"
-					       placeholder="{{ 'Set on the server; or enter yours' if recitation_server_key else 'Enter your Gemini API key' }}">
-				</div>
-				<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite this verse in the selected melody (AI)</button>
-				<span id="recite_message"></span>
 			</div>
 			<!-- What went into the recitation, closed by default; filled by reciteVerse(). -->
 			<div id="recite_details" style="display:none;">
