@@ -25,10 +25,20 @@ GEMINI_API_KEY="..."
 
 An exported `GEMINI_API_KEY` works too.
 
-Then identify the meter of a verse, pick a reciter in the melody player, and
-press **Recite (local)**. **Prompt only** skips Gemini and shows the style
-prompt, which can be pasted into AI Studio by hand. Without a key, Recite
-also falls back to the prompt.
+The panel appears under the melody player whenever the server runs with
+`--recite`. It works on one single-voice recording: the reciter picked in
+the melody player, or a file you upload.
+
+- **Sargam** writes the recording's melody under its syllables: each line as
+  syllables, long (–) or short (◡), and svaras, with | at the reciter's
+  pauses. The syllables come from the "words the recording sings" box, or
+  else from the verse in the main text box.
+- **Recite (local)** asks Gemini to chant the verse in the main text box in
+  the recording's style. **Prompt only** shows the style prompt instead,
+  which can be pasted into AI Studio. Without a key, Recite also falls back
+  to the prompt.
+- **Sa (Hz)** fixes the reciter's Sa when the guess is wrong. A wrong Sa
+  shifts every name by the same interval; the melody's shape stays right.
 
 ## How it works (`recitation.py`)
 
@@ -41,9 +51,17 @@ also falls back to the prompt.
    steady tempo predicts it (long = 2 beats, short = 1, phrase ends a bit
    longer). Without the recording's own text, the new verse's scansion is
    used, which is exact for fixed-pattern meters. Pasting the recording's
-   verse into the optional box makes the cut use its real syllables.
-3. **Name the svaras.** Sa is the pitch most phrase endings agree on. Each
-   syllable gets the nearest sargam name, or "A→B" for a glide.
+   verse into the optional box makes the cut use its real syllables. When
+   every line has the same pattern, the lines vote on where the in-line
+   pause (yati) falls.
+3. **Name the svaras.** A chanting voice wanders up to half a semitone
+   around each note and slides between notes, so naming each pitch by its
+   nearest semitone splits one note into two names. Instead, all the sung
+   pitch is pooled and its clusters are taken as the reciter's own few
+   notes (Godbole's śārdūla uses five: low Dha, low Ni, Sa, Re, Ga). The note
+   sung most is taken as Sa. Each half of a syllable is snapped to the
+   nearest of those notes, and a syllable whose halves differ is a glide
+   ("low Ni→Sa").
 4. **Build the prompt and synthesize.** The prompt follows the wording that
    worked in AI Studio, plus one line per pāda of
    `syllable (long|short, svara)`. The verse goes to Gemini in Devanagari;

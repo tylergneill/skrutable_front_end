@@ -5,9 +5,11 @@ The idea, in three steps:
 
 1. **Hear the model recording.** Track the reciter's pitch (pYIN, via librosa),
    find their pauses, and cut the recording into syllables using Skrutable's
-   scansion of the same meter. Each syllable gets a sargam name (Sa, Re, Ga …)
-   relative to the reciter's own Sa, plus a glide ("Ga→Re") where the pitch
-   moves within it.
+   scansion of the same meter. Find the few notes the reciter actually uses
+   (clusters of their pitch), take the one sung most as Sa, and give each
+   syllable the sargam name of its note (Sa, Re, Ga …), or a glide ("Ga→Re")
+   where it moves between notes. `sargam_alignment` writes this out under
+   the recording's own syllables.
 2. **Write a style prompt** for the new verse: its syllables, long or short
    from Skrutable's scansion, each paired with the svara the reciter sang at
    the same position in the meter. A shared meter is what makes this
@@ -33,6 +35,8 @@ TensorFlow ≤ 2.15, which does not install on Python 3.14.
 import base64
 import math
 import re
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -61,7 +65,14 @@ PHRASE_FINAL_STRETCH = 1.5
 TYPICAL_SYLLABLES_PER_SECOND = 2.1
 
 # A syllable "glides" when its start and end pitch differ by at least this many semitones.
-GLIDE_SEMITONES = 1.5
+# Finding the reciter's own notes: pitches are smoothed with a bell curve this
+# wide (in cents), and a bump in the result counts as a note if it is at least
+# this share of the biggest bump. Bumps closer than NOTE_MERGE_CENTS are one note.
+NOTE_SMOOTHING_CENTS = 25
+NOTE_MIN_SHARE = 0.08
+NOTE_MERGE_CENTS = 90
+# A pitch further than this from every note found is named by plain semitone.
+NOTE_SNAP_CENTS = 150
 
 # Sargam names for the twelve semitones above Sa. Lowercase = komal (flat);
 # "Ma'" = tīvra (sharp) Ma. This is the common Hindustani convention.
@@ -195,7 +206,8 @@ def cut_into_syllables(segments, weights_lines):
 	segments is a multiple of the number of lines (say 8 segments for 4
 	lines, a pause at each line end and one at each yati), every so-many-th
 	pause is taken as a line end and the rest are placed within their line;
-	otherwise all are placed across the whole text (place_pauses). Then each
+	otherwise all are placed across the whole text (place_pauses). Where all
+	lines share one pattern, they vote on where the in-line pauses go. Then each
 	segment is shared out among its syllables in proportion to their beats.
 	This assumes the even pulse of metrical chanting.
 
@@ -208,11 +220,20 @@ def cut_into_syllables(segments, weights_lines):
 	n_lines = len(weights_lines)
 	if len(segments) >= n_lines and len(segments) % n_lines == 0:
 		per_line = len(segments) // n_lines
+		within = [
+			place_pauses(seconds[li * per_line:(li + 1) * per_line], line)
+			for li, line in enumerate(weights_lines)
+		]
+		if len(set(weights_lines)) == 1:
+			# Every line has the same pattern, so its pauses (the yati) fall in
+			# the same places: let the lines vote, which fixes one line whose
+			# tempo misled the placement.
+			agreed = [Counter(slot).most_common(1)[0][0] for slot in zip(*within)]
+			within = [agreed] * n_lines
 		pause_after = []
 		offset = 0
 		for li, line in enumerate(weights_lines):
-			line_seconds = seconds[li * per_line:(li + 1) * per_line]
-			pause_after += [offset + i for i in place_pauses(line_seconds, line)]
+			pause_after += [offset + i for i in within[li]]
 			offset += len(line)
 			if li < n_lines - 1:
 				pause_after.append(offset - 1)
@@ -254,34 +275,55 @@ def measure_syllables(times, f0, spans):
 	return result
 
 
-def estimate_sa(syllables, phrase_ends):
+def find_scale(times, f0, spans):
 	"""
-	The reciter's Sa, estimated from where their phrases come to rest.
+	The few notes the reciter actually uses, in Hz, lowest first, with how
+	much each is sung.
 
-	Each phrase (a stretch before a pause, and the last one) usually ends on
-	Sa, so the pitch shared by the most phrase endings, ignoring octave, is
-	taken as Sa. Its octave is then set so that the median sung pitch falls
-	between low Pa and Pa. If the estimate is off, every svara name shifts by
-	the same interval but the shape of the melody stays right.
+	A chanting voice wanders up to half a semitone around each note and slides
+	between notes, so naming every pitch by its nearest semitone splits one
+	sung note into two names. Instead, every voiced frame inside the syllables
+	is pooled, smoothed into a curve, and each bump of the curve is one note.
 	"""
-	endings = [syllables[i].pitch_end or syllables[i].pitch_start for i in phrase_ends]
-	endings = [hz for hz in endings if hz]
-	if not endings:
+	cents = []
+	for start, end in spans:
+		mask = (times >= start) & (times < end) & np.isfinite(f0)
+		cents.extend(1200 * np.log2(f0[mask] / 440.0))
+	if not cents:
 		raise ValueError("No sung pitch found in the recording.")
-	semis = [12 * math.log2(hz / 440.0) for hz in endings]
+	cents = np.array(cents)
+	grid = np.arange(cents.min() - 100, cents.max() + 100, 5.0)
+	density = np.zeros_like(grid)
+	for chunk in np.array_split(cents, max(1, len(cents) // 2000)):  # keeps memory small
+		density += np.exp(-0.5 * ((grid[:, None] - chunk[None, :]) / NOTE_SMOOTHING_CENTS) ** 2).sum(axis=1)
+	peaks = [
+		i for i in range(1, len(grid) - 1)
+		if density[i] >= density[i - 1] and density[i] > density[i + 1]
+		and density[i] >= NOTE_MIN_SHARE * density.max()
+	]
+	notes = []  # [cents, weight]
+	for i in peaks:
+		if notes and grid[i] - notes[-1][0] < NOTE_MERGE_CENTS:
+			# two bumps this close are one note sung loosely: keep the taller one's place
+			if density[i] > notes[-1][1]:
+				notes[-1] = [grid[i], density[i]]
+			continue
+		notes.append([grid[i], density[i]])
+	return [(440.0 * 2 ** (c / 1200), float(w)) for c, w in notes]
 
-	def agreement(c):
-		return sum(1 for s in semis if abs((s - c + 6) % 12 - 6) <= 0.5)
 
-	tonic = max(reversed(semis), key=agreement)  # ties go to the latest ending
-	sung = [s.pitch_start or s.pitch_end for s in syllables if s.pitch_start or s.pitch_end]
-	median = float(np.median(sung))
-	sa = 440.0 * 2 ** (tonic / 12)
-	while median < sa * 2 ** (-5 / 12):
-		sa /= 2
-	while median >= sa * 2 ** (7 / 12):
-		sa *= 2
-	return sa
+def choose_sa(scale, sa_hz=None):
+	"""
+	Which of the reciter's notes is Sa.
+
+	Unless `sa_hz` is given, the note sung the most is taken as Sa: a chant
+	keeps coming back to its home note. If that is wrong, every name shifts by
+	the same interval and the shape of the melody stays right, so a known Sa
+	can be passed in to fix the names.
+	"""
+	if sa_hz:
+		return float(sa_hz)
+	return max(scale, key=lambda note: note[1])[0]
 
 
 def sargam_name(hz, sa_hz):
@@ -296,18 +338,24 @@ def sargam_name(hz, sa_hz):
 	return name
 
 
-def name_svaras(syllables, sa_hz):
-	"""Fill in each syllable's svara: one name, or "A→B" where the pitch glides."""
+def snap_to_scale(hz, scale):
+	"""The reciter's note nearest to `hz`, or `hz` itself if none is close."""
+	nearest = min((note for note, _ in scale), key=lambda note: abs(math.log2(hz / note)))
+	return nearest if abs(1200 * math.log2(hz / nearest)) <= NOTE_SNAP_CENTS else hz
+
+
+def name_svaras(syllables, sa_hz, scale):
+	"""
+	Fill in each syllable's svara: one name, or "A→B" where its first and
+	second halves sit on different notes of the reciter's scale.
+	"""
 	for s in syllables:
 		if not (s.pitch_start or s.pitch_end):
 			s.svara = ""
 			continue
-		a = s.pitch_start or s.pitch_end
-		b = s.pitch_end or s.pitch_start
-		if abs(12 * math.log2(b / a)) >= GLIDE_SEMITONES and sargam_name(a, sa_hz) != sargam_name(b, sa_hz):
-			s.svara = f"{sargam_name(a, sa_hz)}→{sargam_name(b, sa_hz)}"
-		else:
-			s.svara = sargam_name((a * b) ** 0.5, sa_hz)
+		a = sargam_name(snap_to_scale(s.pitch_start or s.pitch_end, scale), sa_hz)
+		b = sargam_name(snap_to_scale(s.pitch_end or s.pitch_start, scale), sa_hz)
+		s.svara = a if a == b else f"{a}→{b}"
 
 
 def choose_coverage(segments, weights_lines, reference_given):
@@ -336,13 +384,16 @@ def choose_coverage(segments, weights_lines, reference_given):
 	return min(options, key=lambda o: abs(rate(o) - TYPICAL_SYLLABLES_PER_SECOND))
 
 
-def hear_reference(audio_path, weights_lines, reference_given=False):
+def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None):
 	"""
 	Step 1 end to end: syllable-by-syllable svaras of a model recording.
 
 	`weights_lines` is the scansion ("l"/"g" per syllable, one string per line)
 	of the recording's own text if known, otherwise of the new verse, which in
-	a fixed-pattern meter is the same thing.
+	a fixed-pattern meter is the same thing. `sa_hz` overrides the guessed Sa.
+
+	Returns (syllables, sa_hz, coverage label, number of sung stretches,
+	indices of the syllables a pause follows).
 	"""
 	times, f0 = track_pitch(audio_path)
 	segments = find_sung_segments(times, f0)
@@ -357,9 +408,10 @@ def hear_reference(audio_path, weights_lines, reference_given=False):
 		)
 	spans, pause_after = cut_into_syllables(segments, covered_lines)
 	syllables = measure_syllables(times, f0, spans)
-	sa_hz = estimate_sa(syllables, pause_after + [len(syllables) - 1])
-	name_svaras(syllables, sa_hz)
-	return syllables, sa_hz, coverage, len(segments)
+	scale = find_scale(times, f0, spans)
+	sa_hz = choose_sa(scale, sa_hz)
+	name_svaras(syllables, sa_hz, scale)
+	return syllables, sa_hz, coverage, len(segments), pause_after
 
 
 # --- Step 2: write the style prompt ------------------------------------------
@@ -381,7 +433,7 @@ def build_style_prompt(syllable_lines, weights_lines, svaras):
 	position = 0
 	for syls, weights in zip(syllable_lines, weights_lines):
 		parts = []
-		for syl, w in zip(syls, weights):
+		for k, (syl, w) in enumerate(zip(syls, weights)):
 			svara = svaras[position % len(svaras)] if svaras else ""
 			length = "long" if w == "g" else "short"
 			parts.append(f"{syl} ({length}{', ' + svara if svara else ''})")
@@ -469,7 +521,7 @@ def scansion_lines(V, transliterator):
 	return syllable_lines, weights_lines
 
 
-def plan_recitation(V, audio_path, transliterator, reference_V=None):
+def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None):
 	"""
 	Steps 1 and 2: from the new verse's Skrutable result `V` and a model
 	recording of the same meter, the style prompt and what went into it.
@@ -485,8 +537,8 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None):
 	else:
 		ref_weights_lines = weights_lines
 		notes.append("No text for the recording was given, so it was cut up using this verse's own scansion.")
-	syllables, sa_hz, coverage, n_segments = hear_reference(
-		audio_path, ref_weights_lines, reference_given=reference_V is not None,
+	syllables, sa_hz, coverage, n_segments, _ = hear_reference(
+		audio_path, ref_weights_lines, reference_given=reference_V is not None, sa_hz=sa_hz,
 	)
 	notes.append(f"Took the recording to cover the {coverage}: {len(syllables)} syllables in {n_segments} sung stretches.")
 	unvoiced = sum(1 for s in syllables if not s.svara)
@@ -497,6 +549,49 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None):
 		style_prompt=prompt, sa_hz=sa_hz, reference_syllables=syllables,
 		coverage=coverage, notes=notes,
 	)
+
+
+def _width(text):
+	"""Printed width of a string, not counting combining marks."""
+	return sum(1 for ch in text if not unicodedata.combining(ch))
+
+
+def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
+	"""
+	A recording's melody written out under its own syllables.
+
+	`V` is Skrutable's result for the verse the recording sings. Returns
+	(text, sa_hz, notes): for each line, three aligned rows of syllables,
+	long (–) or short (◡), and svaras, with | where the reciter pauses.
+	"""
+	syllable_lines, weights_lines = scansion_lines(V, transliterator)
+	syllables, sa_hz, _, n_segments, pause_after = hear_reference(
+		audio_path, weights_lines, reference_given=True, sa_hz=sa_hz,
+	)
+	pauses = set(pause_after)
+	blocks = []
+	i = 0
+	for n, (syls, weights) in enumerate(zip(syllable_lines, weights_lines), start=1):
+		rows = ([], [], [])
+		for k, (syl, w) in enumerate(zip(syls, weights)):
+			svara = syllables[i].svara or "?"
+			cells = (syl, "–" if w == "g" else "◡", svara)
+			width = max(_width(c) for c in cells)
+			for row, cell in zip(rows, cells):
+				row.append(cell + " " * (width - _width(cell)))
+			if i in pauses and k != len(syls) - 1:  # line ends need no mark
+				for row in rows:
+					row.append("|")
+			i += 1
+		start, end = syllables[i - len(syls)].start, syllables[i - 1].end
+		blocks.append(f"Line {n}  ({start:.1f}–{end:.1f} s)\n" + "\n".join("  ".join(r).rstrip() for r in rows))
+	notes = [
+		f"Sa taken as {sa_hz:.0f} Hz, the note sung most; {n_segments} sung stretches.",
+	]
+	unvoiced = sum(1 for s in syllables if not s.svara)
+	if unvoiced:
+		notes.append(f"{unvoiced} syllable(s) had no clear pitch (shown as ?).")
+	return "\n\n".join(blocks), sa_hz, notes
 
 
 def recording_path(assets_dir, meter_label_hk, reciter):

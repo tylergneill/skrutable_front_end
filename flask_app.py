@@ -1126,50 +1126,69 @@ if RECITATION_ENABLED:
 	@app.route('/api/recite', methods=["POST"])
 	def api_recite():
 		"""
-		Recite the workbench verse in the style of one model recording.
+		Work with one single-voice recording of a verse.
 
-		Form fields: input_text, from_scheme, resplit_option, melody_key (the
-		meter's HK label, as the melody player uses it), reciter, and optionally
-		reference_text (the recording's own words), voice, and prompt_only.
+		Form fields: input_text, from_scheme; the recording,
+		either melody_key (the meter's HK label, as the melody player uses it)
+		with reciter, or an uploaded file `recording`; and optionally
+		reference_text (the words the recording sings), voice, sa_hz (to fix
+		the reciter's Sa), and action:
 
-		Returns JSON: style_prompt, notes, sa_hz, and audio_wav_base64 (null
-		when prompt_only is set, or when no Gemini key is configured).
+		- "sargam": the recording's melody written out under its syllables.
+		  Its syllables come from reference_text, else from input_text.
+		- "prompt": the Gemini style prompt for reciting input_text.
+		- "recite" (default): that prompt sent to Gemini; the WAV comes back
+		  (only the prompt if no GEMINI_API_KEY is set).
+
+		Returns JSON with style_prompt or sargam, notes, sa_hz, and
+		audio_wav_base64 (null unless Gemini was called).
 		"""
 		import base64
 		import recitation
 		form = request.form
+		action = form.get("action", "recite")
 		input_text = form.get("input_text", "").strip()
-		melody_key = form.get("melody_key", "")
-		reciter = form.get("reciter", "")
-		if not (input_text and melody_key and reciter):
-			return jsonify({"error": "Need a verse, an identified meter and a reciter."}), 400
-
-		from_scheme, _, _ = resolve_from_scheme(input_text, form.get("from_scheme", "Auto"))
-		_, meter_label_hk, _, V = do_identify_meter(
-			input_text, from_scheme, form.get("resplit_option", session.get("resplit_option", "none")),
-			False, False, False, False,
-		)
-		if meter_label_hk != melody_key:
-			return jsonify({"error": f"This verse reads as {V.meter_label}, but the recording is {melody_key}."}), 400
-
-		audio_path = recitation.recording_path("assets", melody_key, reciter)
-		if not os.path.exists(audio_path):
-			return jsonify({"error": f"No recording found at {audio_path}."}), 404
-
-		reference_V = None
 		reference_text = form.get("reference_text", "").strip()
-		if reference_text:
-			ref_scheme, _, _ = resolve_from_scheme(reference_text, "Auto")
-			reference_V = MI.identify_meter(reference_text, from_scheme=ref_scheme)
+		sa_hz = float(form["sa_hz"]) if form.get("sa_hz", "").strip() else None
+		upload = request.files.get("recording")
+		if not input_text and not (action == "sargam" and reference_text):
+			return jsonify({"error": "Need a verse in the text box."}), 400
 
-		try:
-			plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V)
-		except ValueError as e:
-			return jsonify({"error": str(e)}), 422
+		with tempfile.TemporaryDirectory() as tmp:
+			if upload and upload.filename:
+				audio_path = os.path.join(tmp, "recording" + Path(upload.filename).suffix.lower())
+				upload.save(audio_path)
+			else:
+				melody_key, reciter = form.get("melody_key", ""), form.get("reciter", "")
+				if not (melody_key and reciter):
+					return jsonify({"error": "Pick a reciter in the melody player, or upload a recording."}), 400
+				audio_path = recitation.recording_path("assets", melody_key, reciter)
+				if not os.path.exists(audio_path):
+					return jsonify({"error": f"No recording found at {audio_path}."}), 404
+
+			def scan(text):
+				scheme, _, _ = resolve_from_scheme(text, form.get("from_scheme", "Auto") if text == input_text else "Auto")
+				return scheme, MI.identify_meter(text, from_scheme=scheme)
+
+			try:
+				if action == "sargam":
+					_, sung_V = scan(reference_text or input_text)
+					text, found_sa, notes = recitation.sargam_alignment(sung_V, audio_path, T, sa_hz=sa_hz)
+					return jsonify({"sargam": text, "notes": [f"Meter: {sung_V.meter_label}."] + notes, "sa_hz": round(found_sa, 1)})
+
+				from_scheme, V = scan(input_text)
+				if not (upload and upload.filename):
+					meter_label_hk = T.transliterate(V.meter_label.split(" ")[0], from_scheme="IAST", to_scheme="HK")
+					if meter_label_hk != form.get("melody_key"):
+						return jsonify({"error": f"This verse reads as {V.meter_label}, but the recording is {form.get('melody_key')}."}), 400
+				reference_V = scan(reference_text)[1] if reference_text else None
+				plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V, sa_hz=sa_hz)
+			except ValueError as e:
+				return jsonify({"error": str(e)}), 422
 
 		audio_b64 = None
 		notes = list(plan.notes)
-		if _coerce_bool(form.get("prompt_only", "false")) is True:
+		if action == "prompt":
 			pass
 		elif not os.environ.get("GEMINI_API_KEY"):
 			notes.append("No GEMINI_API_KEY is set, so only the prompt was made. It can be pasted into AI Studio.")
