@@ -642,6 +642,14 @@ def _reference_curve(plan):
 		return None, None
 	times, f0 = plan.reference_times, plan.reference_f0
 	log_f = np.log(f0)  # NaN stays NaN
+	# Octave slips: chant stays within about an octave around its middle,
+	# but the pitch tracker sometimes hears a breathy or creaky end of
+	# phrase an octave down (or up). Fold any frame more than 900 cents from
+	# the recording's median pitch back by an octave.
+	off = log_f - np.nanmedian(log_f)
+	octave = np.log(2)
+	fold = np.isfinite(off) & (np.abs(off) > np.log(2 ** (900 / 1200)))
+	log_f[fold] -= np.round(off[fold] / octave) * octave
 	k = 2  # 5-frame median, about 60 ms
 	padded = np.pad(log_f, k, mode="edge")
 	windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * k + 1)
@@ -755,11 +763,18 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 		frac = np.clip((t[inside] - mid) / max(end - mid, 1e-3), 0, 1)
 		target[inside] = a * (b / a) ** frac
 	# Syllables without a note keep the speaker's pitch, moved like the rest.
-	missing = np.isnan(target)
+	missing = np.isnan(target) & (f0 > 0)
 	target[missing] = f0[missing]
+	# Bridge the frames that still have no pitch (silence, unvoiced
+	# consonants) from their neighbours before smoothing. Left at zero, they
+	# would drag the smoothed line down at the edge of every sung stretch,
+	# a growl down toward 10 Hz as each phrase starts and ends.
+	known = np.isfinite(target) & (target > 0)
+	if not known.any():
+		raise ValueError("No pitch to put on the recited audio.")
+	log_t = np.interp(np.arange(len(target)), np.flatnonzero(known), np.log(target[known]))
 	# Smooth the steps between notes.
 	width = max(1, int(NOTE_TRANSITION_SECONDS / 0.005))
-	log_t = np.log(np.maximum(target, 1.0))
 	log_t = np.convolve(np.pad(log_t, width, mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), mode="same")[width:-width]
 	# Keep some of the voice's own wobble around its note.
 	voiced = f0 > 0
