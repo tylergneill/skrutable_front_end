@@ -59,38 +59,19 @@
 				</div>
 			</div>
 			{% if recitation_available %}
-			<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md -->
-			<div class="recitation-panel">
+			<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md.
+			     Same shape as the row above: a player, then a labelled select. -->
+			<div class="melody-player" id="recitePlayer">
+				<audio id="recite_audio" controls></audio>
 				<div>
-					<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite with Gemini</button>
-					<select id="recite_voice" title="Gemini voice">
+					<label for="recite_voice">AI Recitation in Voice</label>
+					<select id="recite_voice">
 						{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
 					</select>
 				</div>
-				<details>
-					<summary>Options</summary>
-					<div>
-						<label for="recite_upload">Own model recording instead of the reciter above</label>
-						<input type="file" id="recite_upload" accept="audio/*">
-					</div>
-					<textarea id="recite_reference_text" rows="2" spellcheck="false" placeholder="The words the recording sings, if not the verse above"></textarea>
-				</details>
-				<div id="recite_message"></div>
-				<div id="recite_audio_row" style="display:none">
-					<div>Gemini as sung: <audio id="recite_audio" controls></audio></div>
-					<div id="recite_corrected_row" style="display:none">On the reciter's melody: <audio id="recite_corrected_audio" controls></audio></div>
-				</div>
-				<details id="recite_prompt_details" style="display:none">
-					<summary>Style prompt</summary>
-					<pre id="recite_prompt"></pre>
-				</details>
+				<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite</button>
+				<span id="recite_message"></span>
 			</div>
-			<style>
-				.recitation-panel { margin-top: 0.75em; display: flex; flex-direction: column; gap: 0.4em; }
-				.recitation-panel textarea { width: 100%; font-size: 0.9em; }
-				.recitation-panel pre { white-space: pre-wrap; font-size: 0.85em; }
-				
-			</style>
 			{% endif %}
 		</form>
 	</div>
@@ -687,16 +668,15 @@
 	}
 
 	{% if recitation_available %}
-	// AI recitation (local-only): send the verse, the meter and the chosen
-	// recording to /api/recite, then play the WAV it returns and show the prompt.
-	// Gemini's audio plus a pitch-corrected copy (just the prompt if no key is set).
+	// AI recitation (local-only): send the verse, the meter and the reciter
+	// chosen above to /api/recite, and play the recitation it returns (Gemini's
+	// level chant with that reciter's melody put on). Only errors are shown.
 	async function reciteVerse() {
 		var btn = document.getElementById("recite_button");
 		var msg = document.getElementById("recite_message");
 		var player = document.getElementById("recite_audio");
-		var upload = document.getElementById("recite_upload").files[0];
 		setButtonLoading(btn, true);
-		msg.textContent = "Listening to the recording and asking Gemini...";
+		msg.textContent = "";
 		try {
 			var s = getSidebarSettings();
 			var fd = new FormData();
@@ -704,31 +684,17 @@
 			fd.append("from_scheme", s.from_scheme);
 			fd.append("melody_key", currentMelodyKey);
 			fd.append("reciter", melodySelectElement.value);
-			if (upload) fd.append("recording", upload);
-			fd.append("reference_text", document.getElementById("recite_reference_text").value);
 			fd.append("voice", document.getElementById("recite_voice").value);
 			var resp = await fetch("/api/recite", {method: "POST", body: fd});
 			var data = await resp.json();
-			var lines = (data.notes || []).slice();
-			if (data.error) lines.unshift(data.error);
-			msg.textContent = lines.join(" ");
-			if (data.style_prompt) {
-				document.getElementById("recite_prompt").textContent = data.style_prompt;
-				document.getElementById("recite_prompt_details").style.display = "";
+			var wav = data.corrected_wav_base64 || data.audio_wav_base64;
+			if (wav) {
+				player.src = "data:audio/wav;base64," + wav;
+				player.play();
 			}
-			if (data.audio_wav_base64) {
-				player.src = "data:audio/wav;base64," + data.audio_wav_base64;
-				document.getElementById("recite_audio_row").style.display = "";
-				var corrected = document.getElementById("recite_corrected_audio");
-				if (data.corrected_wav_base64) {
-					corrected.src = "data:audio/wav;base64," + data.corrected_wav_base64;
-					document.getElementById("recite_corrected_row").style.display = "";
-					corrected.play();
-				} else {
-					document.getElementById("recite_corrected_row").style.display = "none";
-					player.play();
-				}
-			}
+			// Say something only when the reciter's melody could not be put on.
+			if (data.error) msg.textContent = data.error;
+			else if (!data.corrected_wav_base64) msg.textContent = (data.notes || []).join(" ");
 		} catch (e) {
 			msg.textContent = "Recitation failed: " + e;
 		} finally {
@@ -739,12 +705,16 @@
 
 	function showMelodyPlayer() {
 		document.getElementById("melodyPlayer").classList.add("visible");
+		var r = document.getElementById("recitePlayer");
+		if (r) r.classList.add("visible");
 	}
 
 	function hideMelodyPlayer() {
 		currentMelodyKey = "";
 		currentMelodyOptions = [];
 		document.getElementById("melodyPlayer").classList.remove("visible");
+		var r = document.getElementById("recitePlayer");
+		if (r) r.classList.remove("visible");
 	}
 
 	// --- Upload view functions ---

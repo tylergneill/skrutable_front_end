@@ -260,6 +260,125 @@ def cut_into_syllables(segments, weights_lines):
 	return spans, pause_after
 
 
+def boundary_candidates(y, sr, times, f0):
+	"""
+	Places in a recording where one syllable may end and the next begin.
+
+	Three kinds, each with a strength used when choosing among them:
+	pauses (silence between sung stretches), unvoiced runs inside a stretch
+	(most consonants), and dips in loudness (consonants sung through, like
+	nasals), plus a weak fallback grid every 50 ms. Returns (prev_end, next_start, strength, is_pause) tuples in time
+	order, where prev_end < next_start only across a gap.
+	"""
+	import librosa
+	rms = librosa.feature.rms(y=y, frame_length=1024, hop_length=HOP_LENGTH)[0]
+	db = librosa.amplitude_to_db(np.maximum(rms, 1e-6), ref=np.max)
+	n = min(len(db), len(times))
+	db, t, voiced = db[:n], times[:n], ~np.isnan(f0[:n])
+	smooth = np.convolve(np.pad(db, 2, mode="edge"), np.ones(5) / 5, mode="same")[2:-2]
+
+	candidates = []
+	# Unvoiced runs: long ones are pauses, short ones consonants.
+	i = 0
+	while i < n:
+		if voiced[i]:
+			i += 1
+			continue
+		j = i
+		while j < n and not voiced[j]:
+			j += 1
+		if 0 < i and j < n:  # skip leading and trailing silence
+			gap = t[j] - t[i]
+			if gap >= MIN_PAUSE_SECONDS:
+				candidates.append((float(t[i]), float(t[j]), 3.0, True))
+			else:
+				mid = float((t[i] + t[j - 1]) / 2)
+				candidates.append((mid, mid, 1.5, False))
+		i = j
+	# Loudness dips inside voiced sound.
+	around = int(0.08 * sr / HOP_LENGTH)
+	for k in range(1, n - 1):
+		if voiced[k] and smooth[k] < smooth[k - 1] and smooth[k] <= smooth[k + 1]:
+			lo, hi = max(0, k - around), min(n, k + around + 1)
+			depth = min(smooth[lo:k].max(), smooth[k + 1:hi].max()) - smooth[k]
+			if depth >= 1.0:
+				candidates.append((float(t[k]), float(t[k]), min(depth / 6.0, 1.0), False))
+	# A fallback grid, so a syllable edge can fall anywhere if it must.
+	have = {round(c[0], 2) for c in candidates}
+	for k in range(0, n, max(1, int(0.05 * sr / HOP_LENGTH))):
+		if voiced[k] and round(float(t[k]), 2) not in have:
+			candidates.append((float(t[k]), float(t[k]), 0.0, False))
+	candidates.sort()
+	return candidates
+
+
+def cut_by_syllables(y, sr, times, f0, weights_lines):
+	"""
+	Give each syllable a time span by finding where syllables meet in the
+	audio itself, for a voice whose pauses can't be trusted (a speech model's).
+
+	cut_into_syllables relies on the pauses falling where the reciter's do
+	and shares out the time between them by beats; one stray pause or breath
+	then puts every later note on the wrong syllable. Here every possible
+	syllable edge is listed (boundary_candidates) and dynamic programming
+	picks exactly one fewer than there are syllables, trading off strong
+	edges against syllable lengths that fit their beats at one steady tempo.
+	A pause is just a strong edge, so pauses anywhere are fine.
+
+	Returns (spans, pause_after) like cut_into_syllables.
+	"""
+	weights = "".join(weights_lines)
+	n_syl = len(weights)
+	line_ends = set(np.cumsum([len(w) for w in weights_lines]) - 1)
+	beats = [BEATS[w] * (PHRASE_FINAL_STRETCH if i in line_ends else 1.0) for i, w in enumerate(weights)]
+	segments = find_sung_segments(times, f0)
+	if not segments:
+		raise ValueError("No chanting found in the audio.")
+	start, end = segments[0][0], segments[-1][1]
+	cands = [c for c in boundary_candidates(y, sr, times, f0) if start < c[0] and c[1] < end]
+	sung = sum(e - b for b, e in segments)
+	tempo = sung / sum(beats)  # seconds per beat
+
+	# Points: 0 is the start, 1..M the candidates, M+1 the end.
+	ends = [start] + [c[0] for c in cands] + [end]
+	starts = [start] + [c[1] for c in cands] + [end]
+	strength = [0.0] + [c[2] for c in cands] + [0.0]
+	n_pts = len(ends)
+	EDGE_WEIGHT = 1.0
+	INF = float("inf")
+	cost = np.full((n_syl + 1, n_pts), INF)
+	back = np.zeros((n_syl + 1, n_pts), dtype=int)
+	cost[0, 0] = 0.0
+	ends_arr = np.array(ends)
+	for k in range(1, n_syl + 1):
+		want = tempo * beats[k - 1]
+		lo_d, hi_d = 0.25 * want, 4.0 * want
+		prev = np.nonzero(np.isfinite(cost[k - 1]))[0]
+		for b in range(1, n_pts):
+			if k < n_syl and b == n_pts - 1:
+				continue  # only the last syllable may end at the end
+			if k == n_syl and b != n_pts - 1:
+				continue
+			# syllable k runs from point a's next_start to point b's prev_end
+			durations = ends_arr[b] - np.array([starts[a] for a in prev])
+			ok = (durations >= lo_d) & (durations <= hi_d) & (prev < b)
+			if not ok.any():
+				continue
+			c = cost[k - 1, prev[ok]] + ((durations[ok] - want) / (0.35 * want)) ** 2 - EDGE_WEIGHT * strength[b]
+			best = int(np.argmin(c))
+			cost[k, b] = c[best]
+			back[k, b] = prev[ok][best]
+	if not np.isfinite(cost[n_syl, n_pts - 1]):
+		raise ValueError("Could not match the audio's syllables to the verse.")
+	chosen = [n_pts - 1]
+	for k in range(n_syl, 0, -1):
+		chosen.append(back[k, chosen[-1]])
+	chosen.reverse()  # point indices: start, n_syl-1 boundaries, end
+	spans = [(starts[chosen[k]], ends[chosen[k + 1]]) for k in range(n_syl)]
+	pause_after = [k for k in range(n_syl - 1) if cands[chosen[k + 1] - 1][3]]
+	return spans, pause_after
+
+
 def _median_pitch(times, f0, start, end):
 	mask = (times >= start) & (times < end) & ~np.isnan(f0)
 	return float(np.median(f0[mask])) if mask.any() else None
@@ -512,8 +631,8 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 
 	A speech model follows rhythm and manner well but not named notes, so its
 	own timing and voice are kept and only the pitch is replaced: the WAV is
-	cut into the new verse's syllables the same way a model recording is
-	(pauses, then the meter's beats), and the WORLD vocoder re-renders it with
+	cut into the new verse's syllables at its own consonant and loudness
+	edges (cut_by_syllables, since its pauses can fall anywhere), and the WORLD vocoder re-renders it with
 	each syllable's pitch set to the reference melody's note for that
 	position (a glide where the reference glides). The melody is moved as a
 	whole into the speaker's own register, so a low voice stays low.
@@ -534,10 +653,12 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	f0_track, _, _ = librosa.pyin(y, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=SAMPLE_RATE, frame_length=2048, hop_length=HOP_LENGTH)
 	times = librosa.times_like(f0_track, sr=SAMPLE_RATE, hop_length=HOP_LENGTH)
 	segments = find_sung_segments(times, f0_track)
-	weights = "".join(weights_lines)
-	if not segments or len(segments) > len(weights):
-		raise ValueError(f"Could not find the syllables in the recited audio ({len(segments)} sung stretches).")
-	spans, pause_after = cut_into_syllables(segments, weights_lines)
+	if not segments:
+		raise ValueError("Could not find any singing in the recited audio.")
+	# Gemini pauses where it likes, not only at line ends, so its syllables
+	# are found from the audio's own edges (consonants, loudness dips) rather
+	# than shared out by pauses and beats as for a model recording.
+	spans, pause_after = cut_by_syllables(y, SAMPLE_RATE, times, f0_track, weights_lines)
 	# What the voice actually did, for judging the cut: stretch lengths and
 	# where the pauses were taken (syllable counts within each line).
 	line_starts = np.cumsum([0] + [len(w) for w in weights_lines])

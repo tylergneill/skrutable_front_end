@@ -25,17 +25,15 @@ GEMINI_API_KEY="..."
 
 An exported `GEMINI_API_KEY` works too.
 
-The panel appears under the melody player whenever the server runs with
-`--recite`. Its model is one single-voice recording: the reciter picked in
-the melody player, or a file chosen under Options. `sargam_alignment` in
-recitation.py writes a recording's melody under its syllables, for working
-out melodies offline.
+With `--recite`, a second row appears under the melody player, laid out
+like it: a player, a voice select ("AI Recitation in Voice") and a Recite
+button. Recite has Gemini chant the verse in the main text box and plays it
+on the melody of the reciter picked in the row above. Nothing else is shown
+unless something fails. Without a key, nothing plays and the row says so.
 
-- **Recite with Gemini** asks Gemini to chant the verse in the main text box
-  in the recording's style, and plays two versions: Gemini as sung, and the
-  same audio moved onto the reciter's melody. The style prompt sent is shown
-  below them. Without a key, only the prompt comes back, which can be
-  pasted into AI Studio.
+`/api/recite` still takes an uploaded recording (`recording`) and its text
+(`reference_text`), and `sargam_alignment` in recitation.py writes a
+recording's melody under its syllables, both for working offline.
 
 ## How it works (`recitation.py`)
 
@@ -64,10 +62,13 @@ out melodies offline.
    with the reciter's breaths. Gemini is asked to chant on one level note:
    it doesn't follow named notes anyway, and a level voice is easier to cut
    into syllables. The verse goes to Gemini in Devanagari.
-5. **Put the melody on.** Gemini's WAV is cut into syllables the same way,
-   and the WORLD vocoder (pyworld) re-renders it with each syllable on the reciter's note
+5. **Put the melody on.** Gemini pauses wherever it likes, so its WAV is not
+   cut by pauses and beats. Instead its own syllable edges are found
+   (unvoiced consonants, loudness dips inside sung sound, and the pauses)
+   and a dynamic program picks the edges that best fit the meter's long and
+   short syllables at Gemini's tempo. Then the WORLD vocoder (pyworld) re-renders it with each syllable on the reciter's note
    for that position, keeping Gemini's voice and timing. The melody is moved
-   as a whole into the voice's own register. Both versions play in the page.
+   as a whole into the voice's own register.
    pyworld still imports pkg_resources, hence setuptools below 81.
 
 ## Known limits
