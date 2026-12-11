@@ -23,6 +23,7 @@ const SK = {
   avoidViramaIndic:       "avoidViramaIndic",
   avoidViramaNonIndic:    "avoidViramaNonIndic",
   preserveAnunasika:      "preserveAnunasika",
+  preserveDandas:         "preserveDandas",
   preserveCompoundHyphens:"preserveCompoundHyphens",
   preservePunctuation:    "preservePunctuation",
   fontSize:               "fontSize",
@@ -40,7 +41,8 @@ const DEFAULTS = {
   [SK.alignment]:               true,
   [SK.avoidViramaIndic]:        true,
   [SK.avoidViramaNonIndic]:     false,
-  [SK.preserveAnunasika]:       false,
+  [SK.preserveAnunasika]:       true,
+  [SK.preserveDandas]:          false,
   [SK.preserveCompoundHyphens]: true,
   [SK.preservePunctuation]:     true,
   [SK.fontSize]:                "medium",
@@ -57,7 +59,8 @@ var currentMelodyOptions = [];
 // --- Settings state (mirrors web app globals) ---
 var currentAvoidVirama = true;
 var currentAvoidViramanonIndic = false;
-var currentPreserveAnunasika = false;
+var currentPreserveAnunasika = true;
+var currentPreserveDandas = false;
 var currentPreserveCompoundHyphens = true;
 var currentPreservePunctuation = true;
 
@@ -106,6 +109,7 @@ async function saveSettings() {
     [SK.avoidViramaIndic]:        currentAvoidVirama,
     [SK.avoidViramaNonIndic]:     currentAvoidViramanonIndic,
     [SK.preserveAnunasika]:       currentPreserveAnunasika,
+    [SK.preserveDandas]:          currentPreserveDandas,
     [SK.preserveCompoundHyphens]: currentPreserveCompoundHyphens,
     [SK.preservePunctuation]:     currentPreservePunctuation,
   });
@@ -126,12 +130,14 @@ async function restoreSettings() {
   currentAvoidVirama = items[SK.avoidViramaIndic];
   currentAvoidViramanonIndic = items[SK.avoidViramaNonIndic];
   currentPreserveAnunasika = items[SK.preserveAnunasika];
+  currentPreserveDandas = items[SK.preserveDandas];
   currentPreserveCompoundHyphens = items[SK.preserveCompoundHyphens];
   currentPreservePunctuation = items[SK.preservePunctuation];
 
   document.getElementById("avoid_virama").checked = currentAvoidVirama;
   document.getElementById("avoid_virama_non_indic").checked = currentAvoidViramanonIndic;
   document.getElementById("preserve_anunasika").checked = currentPreserveAnunasika;
+  document.getElementById("preserve_dandas").checked = currentPreserveDandas;
   document.getElementById("preserve_compound_hyphens").checked = currentPreserveCompoundHyphens;
   document.getElementById("preserve_punctuation").checked = currentPreservePunctuation;
   document.getElementById("splitter_model_settings").value = items[SK.splitterModel];
@@ -207,14 +213,36 @@ function swapSchemeSelects() {
     var opt = document.getElementById("auto_scheme_option");
     var match = opt.textContent.match(/^Auto:\s*(\S+?)(?:\s*\(\?\))?$/);
     if (!match) return;
+    if (to.value === "IASTREDUCED") return; // not an input scheme
     from.value = to.value;
     to.value = match[1];
     opt.textContent = "Auto";
     return;
   }
-  var tmp = from.value;
-  from.value = to.value;
-  to.value = tmp;
+  if (to.value !== "IASTREDUCED") {
+    var tmp = from.value;
+    from.value = to.value;
+    to.value = tmp;
+  }
+}
+
+/**
+ * The input scheme to use for an action. With "Auto", detect it as the web
+ * app does (flask_app.py resolve_from_scheme): show the result next to
+ * "Auto", and fall back to IAST when nothing is detected.
+ */
+function resolveFromScheme(text, fromSetting) {
+  if (fromSetting !== "Auto") return fromSetting;
+  try {
+    var SD = new Skrutable.SchemeDetector();
+    var detected = SD.detectScheme(text);
+    if (!detected) return "IAST";
+    updateAutoLabel(detected, SD.confidence);
+    return detected;
+  } catch (e) {
+    updateAutoLabel("IAST", "low");
+    return "IAST";
+  }
 }
 
 function updateAutoLabel(detectedScheme, confidence) {
@@ -262,15 +290,16 @@ async function doTransliterate() {
   setButtonLoading(btn, true);
   try {
     var s = getSidebarSettings();
-    var fromScheme = s.from_scheme === "Auto" ? null : s.from_scheme;
+    var fromScheme = resolveFromScheme(document.getElementById("text_input").value, s.from_scheme);
     var T = new Skrutable.Transliterator(fromScheme, s.to_scheme);
     var result = T.transliterate(
       document.getElementById("text_input").value,
-      s.from_scheme === "Auto" ? "AUTO" : null,
+      null,
       null,
       currentAvoidVirama,
       currentAvoidViramanonIndic,
-      currentPreserveAnunasika
+      currentPreserveAnunasika,
+      currentPreserveDandas
     );
     document.getElementById("text_output").value = result;
     saveTexts();
@@ -288,7 +317,7 @@ async function doScan() {
   setButtonLoading(btn, true);
   try {
     var s = getSidebarSettings();
-    var fromScheme = s.from_scheme === "Auto" ? null : s.from_scheme;
+    var fromScheme = resolveFromScheme(document.getElementById("text_input").value, s.from_scheme);
     var S = new Skrutable.Scanner();
     var verse = S.scan(document.getElementById("text_input").value, fromScheme);
     var result = verse.summarize(s.weights, s.morae, s.gaRas, s.alignment, false);
@@ -308,7 +337,7 @@ async function doIdentifyMeter() {
   setButtonLoading(btn, true);
   try {
     var s = getSidebarSettings();
-    var fromScheme = s.from_scheme === "Auto" ? null : s.from_scheme;
+    var fromScheme = resolveFromScheme(document.getElementById("text_input").value, s.from_scheme);
     var keepMid = s.resplit_option.endsWith('_keep_mid');
     var resplitOption = keepMid ? s.resplit_option.replace('_keep_mid', '') : s.resplit_option;
     var MI = new Skrutable.MeterIdentifier();
@@ -337,15 +366,27 @@ async function doSplit() {
   setButtonLoading(btn, true);
   try {
     var s = getSidebarSettings();
-    var fromScheme = s.from_scheme === "Auto" ? null : s.from_scheme;
+    var fromScheme = resolveFromScheme(document.getElementById("text_input").value, s.from_scheme);
     var Spl = new Skrutable.Splitter();
-    var result = await Spl.split(
+    // As in the web app (flask_app.py do_split): split into IAST, keeping
+    // daṇḍas, then transliterate once to the output scheme with the user's
+    // virāma and daṇḍa settings.
+    var splitIAST = await Spl.split(
       document.getElementById("text_input").value,
       fromScheme,
-      s.to_scheme,
+      null,
       s.splitter_model,
       currentPreserveCompoundHyphens,
       currentPreservePunctuation
+    );
+    var result = new Skrutable.Transliterator().transliterate(
+      splitIAST,
+      "IAST",
+      s.to_scheme,
+      currentAvoidVirama,
+      currentAvoidViramanonIndic,
+      undefined,
+      currentPreserveDandas
     );
     document.getElementById("text_output").value = result;
     saveTexts();
@@ -362,8 +403,8 @@ async function doSplit() {
 function updateMelodyPlayer(meterLabel) {
   hideMelodyPlayer();
   if (!meterLabel) return;
-  // Extract bare meter name: first word, strip trailing 'm' (accusative ending on samavṛtta names)
-  var bareName = meterLabel.split(' ')[0].replace(/m$/, '');
+  // Bare meter name = first word of the label, as in the web app (flask_app.py).
+  var bareName = meterLabel.split(' ')[0];
   var options = Skrutable.meter_melodies[bareName] || [];
   if (options.length > 0) {
     currentMeterLabel = bareName;
@@ -385,20 +426,11 @@ function rebuildMelodyDropdown(options) {
   });
 }
 
-// JS meter labels that differ from the server's HK-transliterated filenames
-var MELODY_FILENAME_OVERRIDES = {
-  'anuṣṭup':       'anuSTubh',
-  'drutavilambitam': 'drutavilambita',
-  'upagītiḥ':      'upagIti',
-  'upajātiḥ':      'upajAti',
-};
-
 function updateMelody() {
   var sel = document.getElementById("melody_option");
   var audio = document.getElementById("audio");
   if (!sel.value || !currentMeterLabel) return;
-  var meterHK = MELODY_FILENAME_OVERRIDES[currentMeterLabel] ||
-    new Skrutable.Transliterator('IAST', 'HK').transliterate(currentMeterLabel);
+  var meterHK = new Skrutable.Transliterator('IAST', 'HK').transliterate(currentMeterLabel);
   var name = sel.value.replace(/ /g, "-").replace(/\./g, "");
   audio.src = MELODY_BASE + meterHK + "-" + name + ".mp3";
 }
@@ -448,6 +480,10 @@ function updateSettingsExamples() {
   document.getElementById("anunasika_example_on").style.display = anuOn ? "" : "none";
   document.getElementById("anunasika_example_off").style.display = anuOn ? "none" : "";
 
+  var danOn = document.getElementById("preserve_dandas").checked;
+  document.getElementById("dandas_example_on").style.display = danOn ? "" : "none";
+  document.getElementById("dandas_example_off").style.display = danOn ? "none" : "";
+
   var hypOn = document.getElementById("preserve_compound_hyphens").checked;
   document.getElementById("hyphens_example_on").style.display = hypOn ? "" : "none";
   document.getElementById("hyphens_example_off").style.display = hypOn ? "none" : "";
@@ -463,11 +499,13 @@ function resetExtraSettings() {
   currentAvoidVirama = DEFAULTS[SK.avoidViramaIndic];
   currentAvoidViramanonIndic = DEFAULTS[SK.avoidViramaNonIndic];
   currentPreserveAnunasika = DEFAULTS[SK.preserveAnunasika];
+  currentPreserveDandas = DEFAULTS[SK.preserveDandas];
   currentPreserveCompoundHyphens = DEFAULTS[SK.preserveCompoundHyphens];
   currentPreservePunctuation = DEFAULTS[SK.preservePunctuation];
   document.getElementById("avoid_virama").checked = currentAvoidVirama;
   document.getElementById("avoid_virama_non_indic").checked = currentAvoidViramanonIndic;
   document.getElementById("preserve_anunasika").checked = currentPreserveAnunasika;
+  document.getElementById("preserve_dandas").checked = currentPreserveDandas;
   document.getElementById("preserve_compound_hyphens").checked = currentPreserveCompoundHyphens;
   document.getElementById("preserve_punctuation").checked = currentPreservePunctuation;
   var defaultModel = DEFAULTS[SK.splitterModel];
@@ -586,6 +624,7 @@ document.addEventListener("DOMContentLoaded", async function() {
   bindSettingsCheckbox("avoid_virama", function(el) { return el.checked; }, function(v) { currentAvoidVirama = v; }, updateSettingsExamples);
   bindSettingsCheckbox("avoid_virama_non_indic", function(el) { return el.checked; }, function(v) { currentAvoidViramanonIndic = v; }, updateSettingsExamples);
   bindSettingsCheckbox("preserve_anunasika", function(el) { return el.checked; }, function(v) { currentPreserveAnunasika = v; }, updateSettingsExamples);
+  bindSettingsCheckbox("preserve_dandas", function(el) { return el.checked; }, function(v) { currentPreserveDandas = v; }, updateSettingsExamples);
   bindSettingsCheckbox("preserve_compound_hyphens", function(el) { return el.checked; }, function(v) { currentPreserveCompoundHyphens = v; }, updateSettingsExamples);
   bindSettingsCheckbox("preserve_punctuation", function(el) { return el.checked; }, function(v) { currentPreservePunctuation = v; });
 
