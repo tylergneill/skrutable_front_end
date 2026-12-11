@@ -464,6 +464,9 @@ def synthesize(verse_text, style_prompt, voice=DEFAULT_VOICE, api_key=None):
 	from google import genai  # local-only dependency, imported on first use
 	client = genai.Client(api_key=api_key) if api_key else genai.Client()
 	interaction = client.interactions.create(
+		# The SDK sends this to v1, where the TTS models are not listed;
+		# they answer only on v1beta.
+		api_version="v1beta",
 		model=GEMINI_TTS_MODEL,
 		input=[{
 			"type": "text",
