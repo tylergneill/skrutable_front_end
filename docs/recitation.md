@@ -13,9 +13,17 @@ The Dockerfiles never set that flag, and its libraries are not in
 
 ```
 pip install librosa google-genai
-export GEMINI_API_KEY=...        # from Google AI Studio; keep it out of the repo
 ./launch.sh --recite
 ```
+
+The Gemini key goes in `.env` at the repo root (gitignored), which
+`--recite` loads:
+
+```
+GEMINI_API_KEY="..."
+```
+
+An exported `GEMINI_API_KEY` works too.
 
 Then identify the meter of a verse, pick a reciter in the melody player, and
 press **Recite (local)**. **Prompt only** skips Gemini and shows the style

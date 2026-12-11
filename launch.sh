@@ -9,7 +9,8 @@ for arg in "$@"; do
 		--no-parallel) export SKRUTABLE_NO_PARALLEL=1 ;;
 		--vm-host) HOST=10.211.55.2 ;;
 		# local-only AI recitation experiment (needs: pip install librosa google-genai; see docs/recitation.md)
-		--recite) export SKRUTABLE_RECITATION=1 ;;
+		# reads GEMINI_API_KEY from .env (gitignored) if there is one
+		--recite) export SKRUTABLE_RECITATION=1; [ -f "$(dirname "$0")/.env" ] && { set -a; . "$(dirname "$0")/.env"; set +a; } ;;
 	esac
 done
 
