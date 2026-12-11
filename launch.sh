@@ -8,6 +8,8 @@ for arg in "$@"; do
 		--scan-profiling) export SKRUTABLE_DEBUG_TIMING=1 ;;
 		--no-parallel) export SKRUTABLE_NO_PARALLEL=1 ;;
 		--vm-host) HOST=10.211.55.2 ;;
+		# local-only AI recitation experiment (needs: pip install librosa google-genai; see docs/recitation.md)
+		--recite) export SKRUTABLE_RECITATION=1 ;;
 	esac
 done
 

@@ -1108,6 +1108,88 @@ def api_identify_meter():
 	)
 
 
+# --- AI recitation (local-only experiment; see docs/recitation.md) ---
+# Offered only when the server is started with ./launch.sh --recite, which sets
+# SKRUTABLE_RECITATION. The Dockerfiles never set it, so the public site never
+# shows it, and its libraries (librosa, google-genai) are not in requirements.in.
+RECITATION_ENABLED = bool(os.environ.get("SKRUTABLE_RECITATION"))
+
+@app.context_processor
+def inject_recitation_flag():
+	if not RECITATION_ENABLED:
+		return {"recitation_available": False}
+	import recitation
+	return {"recitation_available": True, "recitation_voices": recitation.VOICES}
+
+if RECITATION_ENABLED:
+
+	@app.route('/api/recite', methods=["POST"])
+	def api_recite():
+		"""
+		Recite the workbench verse in the style of one model recording.
+
+		Form fields: input_text, from_scheme, resplit_option, melody_key (the
+		meter's HK label, as the melody player uses it), reciter, and optionally
+		reference_text (the recording's own words), voice, and prompt_only.
+
+		Returns JSON: style_prompt, notes, sa_hz, and audio_wav_base64 (null
+		when prompt_only is set, or when no Gemini key is configured).
+		"""
+		import base64
+		import recitation
+		form = request.form
+		input_text = form.get("input_text", "").strip()
+		melody_key = form.get("melody_key", "")
+		reciter = form.get("reciter", "")
+		if not (input_text and melody_key and reciter):
+			return jsonify({"error": "Need a verse, an identified meter and a reciter."}), 400
+
+		from_scheme, _, _ = resolve_from_scheme(input_text, form.get("from_scheme", "Auto"))
+		_, meter_label_hk, _, V = do_identify_meter(
+			input_text, from_scheme, form.get("resplit_option", session.get("resplit_option", "none")),
+			False, False, False, False,
+		)
+		if meter_label_hk != melody_key:
+			return jsonify({"error": f"This verse reads as {V.meter_label}, but the recording is {melody_key}."}), 400
+
+		audio_path = recitation.recording_path("assets", melody_key, reciter)
+		if not os.path.exists(audio_path):
+			return jsonify({"error": f"No recording found at {audio_path}."}), 404
+
+		reference_V = None
+		reference_text = form.get("reference_text", "").strip()
+		if reference_text:
+			ref_scheme, _, _ = resolve_from_scheme(reference_text, "Auto")
+			reference_V = MI.identify_meter(reference_text, from_scheme=ref_scheme)
+
+		try:
+			plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V)
+		except ValueError as e:
+			return jsonify({"error": str(e)}), 422
+
+		audio_b64 = None
+		notes = list(plan.notes)
+		if _coerce_bool(form.get("prompt_only", "false")) is True:
+			pass
+		elif not os.environ.get("GEMINI_API_KEY"):
+			notes.append("No GEMINI_API_KEY is set, so only the prompt was made. It can be pasted into AI Studio.")
+		else:
+			# Gemini gets the verse in Devanagari, one line per pāda.
+			verse_dev = T.transliterate(V.text_cleaned, from_scheme=from_scheme, to_scheme="DEV")
+			try:
+				wav = recitation.synthesize(verse_dev, plan.style_prompt, voice=form.get("voice") or recitation.DEFAULT_VOICE)
+			except Exception as e:
+				return jsonify({"error": f"Gemini failed: {e}", "style_prompt": plan.style_prompt, "notes": notes}), 502
+			audio_b64 = base64.b64encode(wav).decode("ascii")
+
+		return jsonify({
+			"style_prompt": plan.style_prompt,
+			"notes": notes,
+			"sa_hz": round(plan.sa_hz, 1),
+			"audio_wav_base64": audio_b64,
+		})
+
+
 @app.route('/api/split', methods=["GET", "POST"])
 def api_split():
 

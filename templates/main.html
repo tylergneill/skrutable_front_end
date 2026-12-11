@@ -57,6 +57,31 @@
 					<label for="melody_option">Meter Melody Type Recited by</label>
 					<select id="melody_option"></select>
 				</div>
+				{% if recitation_available %}
+				<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md -->
+				<div class="recitation-panel">
+					<div>
+						<label for="recite_voice">Recite this verse in that style, voice</label>
+						<select id="recite_voice">
+							{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+						</select>
+						<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse(false);">Recite (local)</button>
+						<button type="button" class="btn btn-primary" id="recite_prompt_button" onclick="reciteVerse(true);">Prompt only</button>
+					</div>
+					<textarea id="recite_reference_text" rows="2" spellcheck="false" placeholder="Optional: the recording's own verse, for a better syllable cut"></textarea>
+					<div id="recite_message"></div>
+					<audio id="recite_audio" controls style="display:none"></audio>
+					<details id="recite_prompt_details" style="display:none">
+						<summary>Style prompt</summary>
+						<pre id="recite_prompt"></pre>
+					</details>
+				</div>
+				<style>
+					.recitation-panel { margin-top: 0.75em; display: flex; flex-direction: column; gap: 0.4em; }
+					.recitation-panel textarea { width: 100%; font-size: 0.9em; }
+					.recitation-panel pre { white-space: pre-wrap; font-size: 0.85em; }
+				</style>
+				{% endif %}
 			</div>
 		</form>
 	</div>
@@ -651,6 +676,48 @@
 							".mp3";
 		audioElement.src = audio_src_str;
 	}
+
+	{% if recitation_available %}
+	// AI recitation (local-only): send the verse, the meter and the chosen
+	// recording to /api/recite, then play the WAV it returns and show the prompt.
+	async function reciteVerse(promptOnly) {
+		var btn = document.getElementById(promptOnly ? "recite_prompt_button" : "recite_button");
+		var msg = document.getElementById("recite_message");
+		var player = document.getElementById("recite_audio");
+		setButtonLoading(btn, true);
+		msg.textContent = promptOnly ? "" : "Listening to the recording and asking Gemini...";
+		try {
+			var s = getSidebarSettings();
+			var fd = new FormData();
+			fd.append("input_text", document.getElementById("text_input").value);
+			fd.append("from_scheme", s.from_scheme);
+			fd.append("resplit_option", s.resplit_option);
+			fd.append("melody_key", currentMelodyKey);
+			fd.append("reciter", melodySelectElement.value);
+			fd.append("reference_text", document.getElementById("recite_reference_text").value);
+			fd.append("voice", document.getElementById("recite_voice").value);
+			fd.append("prompt_only", promptOnly ? "true" : "false");
+			var resp = await fetch("/api/recite", {method: "POST", body: fd});
+			var data = await resp.json();
+			var lines = (data.notes || []).slice();
+			if (data.error) lines.unshift(data.error);
+			msg.textContent = lines.join(" ");
+			if (data.style_prompt) {
+				document.getElementById("recite_prompt").textContent = data.style_prompt;
+				document.getElementById("recite_prompt_details").style.display = "";
+			}
+			if (data.audio_wav_base64) {
+				player.src = "data:audio/wav;base64," + data.audio_wav_base64;
+				player.style.display = "";
+				player.play();
+			}
+		} catch (e) {
+			msg.textContent = "Recitation failed: " + e;
+		} finally {
+			setButtonLoading(btn, false);
+		}
+	}
+	{% endif %}
 
 	function showMelodyPlayer() {
 		document.getElementById("melodyPlayer").classList.add("visible");
