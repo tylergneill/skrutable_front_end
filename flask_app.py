@@ -1170,6 +1170,12 @@ if RECITATION_ENABLED:
 				audio_path = recitation.recording_path("assets", melody_key, reciter)
 				if not os.path.exists(audio_path):
 					return jsonify({"error": f"No recording found at {audio_path}."}), 404
+				# The words the reciter sings, if kept beside the recording
+				# (same name, .txt), so it is cut by its own syllables.
+				text_path = os.path.splitext(audio_path)[0] + ".txt"
+				if not reference_text and os.path.exists(text_path):
+					with open(text_path, encoding="utf-8") as f:
+						reference_text = f.read().strip()
 
 			def scan(text):
 				scheme, _, _ = resolve_from_scheme(text, form.get("from_scheme", "Auto") if text == input_text else "Auto")

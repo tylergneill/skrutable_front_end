@@ -46,8 +46,10 @@ recording's melody under its syllables, both for working offline.
    short syllables by a small dynamic program that puts each pause where a
    steady tempo predicts it (long = 2 beats, short = 1, phrase ends a bit
    longer). Without the recording's own text, the new verse's scansion is
-   used, which is exact for fixed-pattern meters. Pasting the recording's
-   verse into the optional box makes the cut use its real syllables. When
+   used, which is exact for fixed-pattern meters. A text file beside the
+   recording with the same name (`assets/melodies/upajAti-Madhura-Godbole.txt`
+   next to its `.mp3`), holding the words it sings in any scheme Skrutable
+   detects, makes the cut use its real syllables. When
    every line has the same pattern, the lines vote on where the in-line
    pause (yati) falls.
 

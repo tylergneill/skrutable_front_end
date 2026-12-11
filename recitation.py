@@ -580,7 +580,7 @@ def choose_coverage(segments, weights_lines, reference_given):
 	Returns (label, the covered lines' weights strings).
 	"""
 	if reference_given:
-		return "the recording's own text", weights_lines
+		return "text given for it", weights_lines
 	sung_seconds = sum(end - start for start, end in segments)
 	n_lines = len(weights_lines)
 	options = [("whole verse", weights_lines)]
