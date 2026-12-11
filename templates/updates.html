@@ -12,7 +12,8 @@
 			<li><a href="https://github.com/tylergneill/skrutable/pull/96" target="_blank">[lib v2.10.2]{{ ext_link_icon() }}</a> <a href="https://pypi.org/project/skrutable/2.10.2/" target="_blank">[PyPI]{{ ext_link_icon() }}</a> — <a href="https://github.com/tylergneill/skrutable/pull/101" target="_blank">[lib v2.10.6]{{ ext_link_icon() }}</a> <a href="https://pypi.org/project/skrutable/2.10.6/" target="_blank">[PyPI]{{ ext_link_icon() }}</a> / <a href="https://github.com/tylergneill/skrutable_front_end/pull/83" target="_blank">[app v1.19.1]{{ ext_link_icon() }}</a>
 				<ul>
 					<li>made Python and JavaScript libraries share the same data and tests, and brought the JavaScript port up to date with Python</li>
-					<li>sped up transliteration and meter identification</li>
+					<li>transliteration speedup (~4–5× to and from Indic scripts)</li>
+					<li>meter identification speedup (~1.3× with lite resplit, ~1.6× with max resplit)</li>
 					<li>fixed scansion of WX input</li>
 					<li>fixed crash on empty input with automatic scheme detection</li>
 					<li>browser extension v1.1.0: same options as the web app (preserve daṇḍas, anunāsika, reduced IAST output, detected scheme shown)</li>
