@@ -37,6 +37,7 @@ TensorFlow ≤ 2.15, which does not install on Python 3.14.
 
 import base64
 import sys
+import warnings
 import math
 import re
 import unicodedata
@@ -108,6 +109,10 @@ class RecitationPlan:
 	reference_syllables: list[SyllableSvara]
 	coverage: str  # how much of the verse the recording was taken to cover
 	notes: list[str] = field(default_factory=list)  # diagnostics worth showing the user
+	# The recording's whole pitch line (frame times in s, Hz with NaN where
+	# unsung), so correct_pitch can copy the reciter's actual curve.
+	reference_times: np.ndarray | None = None
+	reference_f0: np.ndarray | None = None
 
 
 # --- Step 1: hear the model recording ----------------------------------------
@@ -516,7 +521,7 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None)
 	a fixed-pattern meter is the same thing. `sa_hz` overrides the guessed Sa.
 
 	Returns (syllables, sa_hz, coverage label, number of sung stretches,
-	indices of the syllables a pause follows).
+	indices of the syllables a pause follows, (times, f0) pitch track).
 	"""
 	times, f0 = track_pitch(audio_path)
 	segments = find_sung_segments(times, f0)
@@ -534,7 +539,7 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None)
 	scale = find_scale(times, f0, spans)
 	sa_hz = choose_sa(scale, sa_hz)
 	name_svaras(syllables, sa_hz, scale)
-	return syllables, sa_hz, coverage, len(segments), pause_after
+	return syllables, sa_hz, coverage, len(segments), pause_after, (times, f0)
 
 
 # --- Step 2: write the style prompt ------------------------------------------
@@ -626,6 +631,41 @@ NOTE_TRANSITION_SECONDS = 0.04
 KEEP_WOBBLE = 0.5
 
 
+def _reference_curve(plan):
+	"""
+	The reciter's pitch line, cleaned for copying: (times, Hz), or (None, None)
+	if the plan has no track. Single-frame octave slips are removed with a
+	short median, and short gaps (a consonant) are bridged so a syllable's
+	curve has no holes; longer silences stay NaN.
+	"""
+	if plan.reference_f0 is None:
+		return None, None
+	times, f0 = plan.reference_times, plan.reference_f0
+	log_f = np.log(f0)  # NaN stays NaN
+	k = 2  # 5-frame median, about 60 ms
+	padded = np.pad(log_f, k, mode="edge")
+	windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * k + 1)
+	with warnings.catch_warnings():
+		warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN windows
+		smooth = np.nanmedian(windows, axis=1)
+	smooth[~np.isfinite(log_f)] = np.nan
+	ok = np.isfinite(smooth)
+	if ok.sum() < 2:
+		return None, None
+	filled = np.interp(times, times[ok], smooth[ok])
+	# leave long gaps (pauses) unfilled
+	gap_frames = int(MIN_PAUSE_SECONDS * SAMPLE_RATE / HOP_LENGTH)
+	run = 0
+	for i in range(len(ok) + 1):
+		if i < len(ok) and not ok[i]:
+			run += 1
+			continue
+		if run > gap_frames:
+			filled[i - run:i] = np.nan
+		run = 0
+	return times, np.exp(filled)
+
+
 def correct_pitch(wav_bytes, weights_lines, plan):
 	"""
 	Move each syllable of a recited WAV onto the reciter's svara for it.
@@ -693,13 +733,23 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	sp = pyworld.cheaptrick(x, f0, t, fs)
 	ap = pyworld.d4c(x, f0, t, fs)
 	target = np.full_like(f0, np.nan)
+	ref_t, ref_curve = _reference_curve(plan)
 	for k, (start, end) in enumerate(spans):
-		svara = ref[k % len(ref)].svara
-		if not svara:
-			continue
-		parts = svara.split("→")
-		a, b = target_hz(parts[0]), target_hz(parts[-1])
+		r = ref[k % len(ref)]
 		inside = (t >= start) & (t < end)
+		if ref_curve is not None:
+			# The reciter's own pitch line over this syllable, stretched to the
+			# syllable's length here and moved into the speaker's register:
+			# slides, turns and scoops come along, not just the notes.
+			u = r.start + (t[inside] - start) / max(end - start, 1e-3) * (r.end - r.start)
+			sung = np.interp(u, ref_t, ref_curve, left=np.nan, right=np.nan)
+			if np.isfinite(sung).any():
+				target[inside] = shift * sung
+				continue
+		if not r.svara:
+			continue
+		parts = r.svara.split("→")
+		a, b = target_hz(parts[0]), target_hz(parts[-1])
 		mid = (start + end) / 2
 		# hold the first note for the first half, then glide to the second
 		frac = np.clip((t[inside] - mid) / max(end - mid, 1e-3), 0, 1)
@@ -715,7 +765,8 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	voiced = f0 > 0
 	own = np.log(np.maximum(f0, 1.0))
 	own_smooth = np.convolve(np.pad(own, 20, mode="edge"), np.ones(41) / 41, mode="same")[20:-20]
-	new_f0 = np.where(voiced, np.exp(log_t + KEEP_WOBBLE * (own - own_smooth)), 0.0)
+	wobble = 0.0 if ref_curve is not None else KEEP_WOBBLE
+	new_f0 = np.where(voiced, np.exp(log_t + wobble * (own - own_smooth)), 0.0)
 
 	out = pyworld.synthesize(new_f0, sp, ap, fs, frame_period=5.0)
 	out = out / max(1e-9, np.abs(out).max()) * 0.9
@@ -732,17 +783,18 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 		svara = ref[k % len(ref)].svara
 		inside = (t_out >= start) & (t_out < end) & np.isfinite(f0_out)
 		before = (times >= start) & (times < end) & np.isfinite(f0_track)
-		if not svara or not inside.any():
+		if not inside.any():
 			report.append(f"{at(k)} {svara or '-'}: no pitch")
 			continue
-		want = target_hz(svara.split("→")[0])
-		got = float(np.median(f0_out[inside][: max(1, inside.sum() // 2)]))
+		in_t = (t >= start) & (t < end) & np.isfinite(target)
+		want = float(np.median(target[in_t])) if in_t.any() else target_hz(svara.split("→")[0])
+		got = float(np.median(f0_out[inside]))
 		was = float(np.median(f0_track[before])) if before.any() else float("nan")
 		off = 1200 * math.log2(got / want)
 		misses += abs(off) > 100
 		report.append(f"{at(k)} {svara}: {start:5.2f}-{end:5.2f}s  Gemini {was:5.0f} Hz  wanted {want:5.0f}  got {got:5.0f} ({off:+.0f} cents)")
 	print("\n[recite] " + timing, file=sys.stderr)
-	print(f"[recite] {len(spans) - misses} of {len(spans)} syllables within 100 cents of their note", file=sys.stderr)
+	print(f"[recite] {len(spans) - misses} of {len(spans)} syllables within 100 cents of the reciter's (median) pitch", file=sys.stderr)
 	print("\n".join("[recite]   " + r for r in report), file=sys.stderr)
 
 	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
@@ -807,7 +859,7 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None)
 	else:
 		ref_weights_lines = weights_lines
 		notes.append("No text for the recording was given, so it was cut up using this verse's own scansion.")
-	syllables, sa_hz, coverage, n_segments, pause_after = hear_reference(
+	syllables, sa_hz, coverage, n_segments, pause_after, (ref_times, ref_f0) = hear_reference(
 		audio_path, ref_weights_lines, reference_given=reference_V is not None, sa_hz=sa_hz,
 	)
 	notes.append(f"Took the recording to cover the {coverage}: {len(syllables)} syllables in {n_segments} sung stretches.")
@@ -820,7 +872,7 @@ def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None)
 	prompt = build_style_prompt(syllable_lines, weights_lines, yati)
 	return RecitationPlan(
 		style_prompt=prompt, sa_hz=sa_hz, reference_syllables=syllables,
-		coverage=coverage, notes=notes,
+		coverage=coverage, notes=notes, reference_times=ref_times, reference_f0=ref_f0,
 	)
 
 
@@ -840,7 +892,7 @@ def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
 	long (–) or short (◡), and svaras, with | where the reciter pauses.
 	"""
 	syllable_lines, weights_lines = scansion_lines(V, transliterator)
-	syllables, sa_hz, _, n_segments, pause_after = hear_reference(
+	syllables, sa_hz, _, n_segments, pause_after, _track = hear_reference(
 		audio_path, weights_lines, reference_given=True, sa_hz=sa_hz,
 	)
 	pauses = set(pause_after)

@@ -66,8 +66,11 @@ recording's melody under its syllables, both for working offline.
    cut by pauses and beats. Instead its own syllable edges are found
    (unvoiced consonants, loudness dips inside sung sound, and the pauses)
    and a dynamic program picks the edges that best fit the meter's long and
-   short syllables at Gemini's tempo. Then the WORLD vocoder (pyworld) re-renders it with each syllable on the reciter's note
-   for that position, keeping Gemini's voice and timing. The melody is moved
+   short syllables at Gemini's tempo. Then the WORLD vocoder (pyworld) re-renders it with each syllable on the
+   reciter's own pitch curve for that position (slides, turns and scoops
+   included, stretched to Gemini's length for the syllable), keeping Gemini's
+   voice and timing. The named svaras are only a fallback where the
+   recording has no pitch. The melody is moved
    as a whole into the voice's own register.
    pyworld still imports pkg_resources, hence setuptools below 81.
 
