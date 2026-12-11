@@ -61,30 +61,30 @@
 			{% if recitation_available %}
 			<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md -->
 			<div class="recitation-panel">
-				<div><b>Sargam and recitation (local)</b>: uses the reciter picked in the melody player, or your own recording.</div>
 				<div>
-					<label for="recite_upload">Or use your own recording</label>
-					<input type="file" id="recite_upload" accept="audio/*">
-				</div>
-				<textarea id="recite_reference_text" rows="2" spellcheck="false" placeholder="Optional: the words the recording sings (else the verse above, or the meter's pattern)"></textarea>
-				<div>
-					<label for="recite_sa">Sa (Hz, optional)</label>
-					<input type="number" id="recite_sa" min="50" max="1000" step="0.1" style="width:6em">
 					<button type="button" class="btn btn-primary" id="recite_sargam_button" onclick="reciteVerse('sargam');">Sargam</button>
-				</div>
-				<div>
-					<label for="recite_voice">Recite the verse above in that style, voice</label>
-					<select id="recite_voice">
+					<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse('recite');">Recite with Gemini</button>
+					<select id="recite_voice" title="Gemini voice">
 						{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
 					</select>
-					<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse('recite');">Recite (local)</button>
-					<button type="button" class="btn btn-primary" id="recite_prompt_button" onclick="reciteVerse('prompt');">Prompt only</button>
 				</div>
+				<details>
+					<summary>Options</summary>
+					<div>
+						<label for="recite_upload">Own recording instead of the reciter above</label>
+						<input type="file" id="recite_upload" accept="audio/*">
+					</div>
+					<textarea id="recite_reference_text" rows="2" spellcheck="false" placeholder="The words the recording sings, if not the verse above"></textarea>
+					<div>
+						<label for="recite_sa">Sa (Hz)</label>
+						<input type="number" id="recite_sa" min="50" max="1000" step="0.1" style="width:6em">
+					</div>
+				</details>
 				<div id="recite_message"></div>
 				<pre id="recite_sargam" style="display:none"></pre>
 				<div id="recite_audio_row" style="display:none">
-					<div>Gemini: <audio id="recite_audio" controls></audio></div>
-					<div id="recite_corrected_row" style="display:none">Pitch-corrected onto the reciter's melody: <audio id="recite_corrected_audio" controls></audio></div>
+					<div>Gemini as sung: <audio id="recite_audio" controls></audio></div>
+					<div id="recite_corrected_row" style="display:none">On the reciter's melody: <audio id="recite_corrected_audio" controls></audio></div>
 				</div>
 				<details id="recite_prompt_details" style="display:none">
 					<summary>Style prompt</summary>
@@ -695,10 +695,11 @@
 	{% if recitation_available %}
 	// AI recitation (local-only): send the verse, the meter and the chosen
 	// recording to /api/recite, then play the WAV it returns and show the prompt.
-	// action: "sargam" (write the recording's melody under its syllables),
-	// "prompt" (show the Gemini style prompt) or "recite" (get Gemini's audio).
+	// action: "sargam" (write the recording's melody under its syllables) or
+	// "recite" (Gemini's audio plus a pitch-corrected copy; just the prompt
+	// if no key is set).
 	async function reciteVerse(action) {
-		var btn = document.getElementById({sargam: "recite_sargam_button", prompt: "recite_prompt_button", recite: "recite_button"}[action]);
+		var btn = document.getElementById(action === "sargam" ? "recite_sargam_button" : "recite_button");
 		var msg = document.getElementById("recite_message");
 		var player = document.getElementById("recite_audio");
 		var upload = document.getElementById("recite_upload").files[0];
