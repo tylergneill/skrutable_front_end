@@ -45,7 +45,9 @@ Under it, three sections open on demand, all filled from the same answer:
   Google AI Studio by hand.
 - **Sargam:** the reciter's svaras written under this verse's syllables,
   position by position as they are used (`sargam_for_verse`), with | where
-  the reciter pauses.
+  the reciter pauses. One note per syllable (a slide shows the note it
+  starts on), with a dot under the vowel for the octave below Sa and over it
+  for the octave above (`shown_svara`): "low Pa" is shown as Pạ.
 
 `/api/recite` still takes an uploaded recording (`recording`) and its text
 (`reference_text`), and `sargam_alignment` in recitation.py writes a

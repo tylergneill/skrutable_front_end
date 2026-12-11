@@ -1157,6 +1157,33 @@ def _width(text):
 	return sum(1 for ch in text if not unicodedata.combining(ch))
 
 
+DOT_BELOW, DOT_ABOVE = "\u0323", "\u0307"  # combining marks
+
+
+def shown_svara(svara):
+	"""
+	A syllable's svara as shown to people: one note, the octave as a dot.
+
+	Inside this module a svara is "Ga", "low Pa" or "low Ga→low Pa" (a slide
+	within the syllable); the octave and the slide matter where a syllable's
+	target note is worked out. For reading, one name per syllable is clearer:
+	a slide is shown by the note it starts on, and the lower or upper octave
+	by a dot under or over the vowel, as written sargam puts a dot below or
+	above the note ("low Pa" -> "Pạ", "high Sa" -> "Sȧ"). The dot goes on the
+	vowel rather than the consonant so it can't be read as a retroflex letter.
+	"""
+	if not svara:
+		return ""
+	note = svara.split("→")[0]
+	mark = ""
+	if note.startswith("low "):
+		note, mark = note[4:], DOT_BELOW
+	elif note.startswith("high "):
+		note, mark = note[5:], DOT_ABOVE
+	vowel = max(note.rfind(v) for v in "aei")  # "Ma'" ends in a tick, not its vowel
+	return note[:vowel + 1] + mark + note[vowel + 1:]
+
+
 def _sargam_rows(syllable_lines, weights_lines, svaras, pauses, times=None):
 	"""
 	Three aligned rows per line (syllables, – or ◡, svaras), with | after each
@@ -1170,7 +1197,7 @@ def _sargam_rows(syllable_lines, weights_lines, svaras, pauses, times=None):
 		rows = ([], [], [])
 		first = i
 		for k, (syl, w) in enumerate(zip(syls, weights)):
-			cells = (syl, "–" if w == "g" else "◡", svaras[i] or "?")
+			cells = (syl, "–" if w == "g" else "◡", shown_svara(svaras[i]) or "?")
 			width = max(_width(c) for c in cells)
 			for row, cell in zip(rows, cells):
 				row.append(cell + " " * (width - _width(cell)))
@@ -1222,7 +1249,10 @@ def sargam_for_verse(plan, syllable_lines, weights_lines):
 	n = sum(len(w) for w in weights_lines)
 	svaras = [ref[k % len(ref)].svara for k in range(n)]
 	pauses = {k for k in range(n) if (k % len(ref)) in set(plan.reference_pauses)}
-	return f"Sa = {plan.sa_hz:.0f} Hz in the recording.\n\n" + _sargam_rows(syllable_lines, weights_lines, svaras, pauses)
+	return (
+		f"Sa = {plan.sa_hz:.0f} Hz in the recording. A dot under a note is the octave below, over it the octave above.\n\n"
+		+ _sargam_rows(syllable_lines, weights_lines, svaras, pauses)
+	)
 
 
 def pitch_graph(plan, syllable_lines, weights_lines, detail=None, points=12):
@@ -1265,7 +1295,7 @@ def pitch_graph(plan, syllable_lines, weights_lines, detail=None, points=12):
 		row = []
 		for syl, w in zip(syls, weights):
 			row.append({
-				"text": syl, "weight": w, "svara": ref[k % len(ref)].svara,
+				"text": syl, "weight": w, "svara": shown_svara(ref[k % len(ref)].svara),
 				"ref": ref_c[k], "before": before[k] if k < len(before) else None,
 				"after": after[k] if k < len(after) else None,
 			})
