@@ -1125,6 +1125,17 @@ if RECITATION_ENABLED:
 
 	@app.route('/api/recite', methods=["POST"])
 	def api_recite():
+		"""Run _recite, answering in JSON even when something unexpected breaks."""
+		try:
+			return _recite()
+		except ImportError as e:
+			return jsonify({"error": f"Missing package for recitation: {e.name or e}. See the pip line in docs/recitation.md."}), 500
+		except Exception as e:
+			import traceback
+			traceback.print_exc()
+			return jsonify({"error": f"Recitation broke: {type(e).__name__}: {e} (traceback in the terminal)"}), 500
+
+	def _recite():
 		"""
 		Recite input_text in the style of one single-voice model recording.
 
