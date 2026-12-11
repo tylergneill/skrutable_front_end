@@ -1160,21 +1160,13 @@ def _width(text):
 DOT_BELOW, DOT_ABOVE = "\u0323", "\u0307"  # combining marks
 
 
-def shown_svara(svara):
+def shown_note(note):
 	"""
-	A syllable's svara as shown to people: one note, the octave as a dot.
-
-	Inside this module a svara is "Ga", "low Pa" or "low Ga→low Pa" (a slide
-	within the syllable); the octave and the slide matter where a syllable's
-	target note is worked out. For reading, one name per syllable is clearer:
-	a slide is shown by the note it starts on, and the lower or upper octave
-	by a dot under or over the vowel, as written sargam puts a dot below or
-	above the note ("low Pa" -> "Pạ", "high Sa" -> "Sȧ"). The dot goes on the
-	vowel rather than the consonant so it can't be read as a retroflex letter.
+	One note as shown to people, the octave as a dot under or over the vowel,
+	as written sargam puts a dot below or above the note ("low Pa" -> "Pạ",
+	"high Sa" -> "Sȧ"). The dot goes on the vowel rather than the consonant so
+	it can't be read as a retroflex letter.
 	"""
-	if not svara:
-		return ""
-	note = svara.split("→")[0]
 	mark = ""
 	if note.startswith("low "):
 		note, mark = note[4:], DOT_BELOW
@@ -1182,6 +1174,15 @@ def shown_svara(svara):
 		note, mark = note[5:], DOT_ABOVE
 	vowel = max(note.rfind(v) for v in "aei")  # "Ma'" ends in a tick, not its vowel
 	return note[:vowel + 1] + mark + note[vowel + 1:]
+
+
+def shown_svara(svara):
+	"""
+	A syllable's svara as shown to people. Inside this module it is "Ga",
+	"low Pa" or "low Ga→low Pa" (the syllable slides from one note to the
+	next); shown, the notes run together in the syllable's column, "GạPạ".
+	"""
+	return "".join(shown_note(n) for n in svara.split("→")) if svara else ""
 
 
 def _sargam_rows(syllable_lines, weights_lines, svaras, pauses, times=None):
