@@ -1192,7 +1192,15 @@ if RECITATION_ENABLED:
 			# Gemini doesn't follow the named notes, so also move its audio
 			# onto the reciter's melody. Optional: skipped if pyworld is missing.
 			try:
+				# Keep the last pair on disk, so they can be listened to or sent on.
+				last = os.path.join(tempfile.gettempdir(), "skrutable-recite-last")
+				os.makedirs(last, exist_ok=True)
+				with open(os.path.join(last, "gemini.wav"), "wb") as f:
+					f.write(wav)
 				fixed, fix_notes = recitation.correct_pitch(wav, recitation.scansion_lines(V, T)[1], plan)
+				with open(os.path.join(last, "corrected.wav"), "wb") as f:
+					f.write(fixed)
+				print(f"[recite] saved gemini.wav and corrected.wav in {last}", file=sys.stderr)
 				corrected_b64 = base64.b64encode(fixed).decode("ascii")
 				notes += fix_notes
 			except ImportError:

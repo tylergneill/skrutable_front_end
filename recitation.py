@@ -36,6 +36,7 @@ TensorFlow ≤ 2.15, which does not install on Python 3.14.
 """
 
 import base64
+import sys
 import math
 import re
 import unicodedata
@@ -720,6 +721,30 @@ def correct_pitch(wav_bytes, weights_lines, plan):
 	out = out / max(1e-9, np.abs(out).max()) * 0.9
 	buf = io.BytesIO()
 	sf.write(buf, out, fs, format="WAV")
+
+	# Check: did each syllable actually land on its note? Measured from the
+	# output itself and printed to the server's terminal (not the page).
+	y_out = librosa.resample(out, orig_sr=fs, target_sr=SAMPLE_RATE) if fs != SAMPLE_RATE else out
+	f0_out, _, _ = librosa.pyin(y_out, fmin=F0_MIN_HZ, fmax=F0_MAX_HZ, sr=SAMPLE_RATE, frame_length=2048, hop_length=HOP_LENGTH)
+	t_out = librosa.times_like(f0_out, sr=SAMPLE_RATE, hop_length=HOP_LENGTH)
+	report, misses = [], 0
+	for k, (start, end) in enumerate(spans):
+		svara = ref[k % len(ref)].svara
+		inside = (t_out >= start) & (t_out < end) & np.isfinite(f0_out)
+		before = (times >= start) & (times < end) & np.isfinite(f0_track)
+		if not svara or not inside.any():
+			report.append(f"{at(k)} {svara or '-'}: no pitch")
+			continue
+		want = target_hz(svara.split("→")[0])
+		got = float(np.median(f0_out[inside][: max(1, inside.sum() // 2)]))
+		was = float(np.median(f0_track[before])) if before.any() else float("nan")
+		off = 1200 * math.log2(got / want)
+		misses += abs(off) > 100
+		report.append(f"{at(k)} {svara}: {start:5.2f}-{end:5.2f}s  Gemini {was:5.0f} Hz  wanted {want:5.0f}  got {got:5.0f} ({off:+.0f} cents)")
+	print("\n[recite] " + timing, file=sys.stderr)
+	print(f"[recite] {len(spans) - misses} of {len(spans)} syllables within 100 cents of their note", file=sys.stderr)
+	print("\n".join("[recite]   " + r for r in report), file=sys.stderr)
+
 	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
 	return buf.getvalue(), notes
 
