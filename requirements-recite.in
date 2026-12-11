@@ -1,0 +1,9 @@
+# Local-only AI recitation (./launch.sh --recite, see docs/recitation.md).
+# Everything the app needs plus the recitation packages; kept out of
+# requirements.in so the Docker images stay as they are.
+-r requirements.in
+librosa
+google-genai
+pyworld
+# pyworld still imports pkg_resources, which setuptools 81 dropped
+setuptools<81

@@ -6,13 +6,14 @@ of the chosen recording: same meter rhythm, same pauses, and the recording's
 melody given as sargam names per syllable.
 
 It is offered only when the server is started with `./launch.sh --recite`.
-The Dockerfiles never set that flag, and its libraries are not in
+The Dockerfiles never set that flag, and its libraries are in their own
+`requirements-recite.in` (compiled to `requirements-recite.txt`), not in
 `requirements.in`, so the public site and its images are unchanged.
 
 ## Setup
 
 ```
-pip install librosa google-genai pyworld "setuptools<81"
+pip install -r requirements-recite.txt
 ./launch.sh --recite
 ```
 

@@ -1129,7 +1129,7 @@ if RECITATION_ENABLED:
 		try:
 			return _recite()
 		except ImportError as e:
-			return jsonify({"error": f"Missing package for recitation: {e.name or e}. See the pip line in docs/recitation.md."}), 500
+			return jsonify({"error": f"Missing package for recitation: {e.name or e}. Run pip install -r requirements-recite.txt."}), 500
 		except Exception as e:
 			import traceback
 			traceback.print_exc()
