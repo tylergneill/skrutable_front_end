@@ -105,9 +105,10 @@ NOTE_SNAP_CENTS = 150
 SARGAM = ["Sa", "re", "Re", "ga", "Ga", "ma", "Ma'", "Pa", "dha", "Dha", "ni", "Ni"]
 
 GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
-DEFAULT_VOICE = "Charon"
-# A few of Gemini's 30 prebuilt voices, offered in the UI. Any of the 30 works.
-VOICES = ["Charon", "Kore", "Fenrir", "Aoede", "Orus", "Leda", "Puck", "Zephyr"]
+DEFAULT_VOICE = "Fenrir"
+# A few of Gemini's 30 prebuilt voices, offered in the UI in alphabetical
+# order. Any of the 30 works.
+VOICES = sorted(["Charon", "Kore", "Fenrir", "Aoede", "Orus", "Leda", "Puck", "Zephyr"])
 
 
 # --- Data --------------------------------------------------------------------

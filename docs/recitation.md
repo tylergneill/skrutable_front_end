@@ -29,11 +29,16 @@ GEMINI_API_KEY="..."
 An exported `GEMINI_API_KEY` works too.
 
 With `--recite`, a second row appears under the melody player, laid out
-like it: a player, a "Gemini voice" select, a "Gemini API key" field and a
-"Recite this verse in the selected melody (AI)" button. The button has
-Gemini chant the verse in the main text box and plays it on the melody of
-the reciter picked in the row above. Without any key, nothing plays and the
-row says so.
+like it: where the row above has its player, a Generate button; then "AI
+recitation with Gemini voice" with a voice dropdown lined up under the
+reciter dropdown; then the "Gemini API key" field at the far right.
+Generate has Gemini chant the verse in the main text box on the melody of
+the reciter picked in the row above. While it works, a progress bar (an
+estimate, as on the OCR page) takes the button's place, and the player
+takes the bar's place when the recitation comes back. Changing the voice or
+the reciter brings Generate back, unless that pair was already made for
+this verse: recitations are kept in the page until Identify Meter runs on
+different text. Without any key, nothing plays and the row says so.
 
 Under it, three sections open on demand, all filled from the same answer:
 

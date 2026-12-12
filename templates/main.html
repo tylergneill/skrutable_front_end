@@ -54,37 +54,36 @@
 					<source type="audio/mp3">
 				</audio>
 				<div>
-					<label for="melody_option">Meter Melody Type Recited by</label>
+					<label for="melody_option" class="player-label">Meter melody type recited by</label>
 					<select id="melody_option"></select>
 				</div>
 			</div>
 			{% if recitation_available %}
 			<!-- AI recitation: local-only experiment (./launch.sh --recite), see docs/recitation.md.
-			     Same shape as the row above: a player, then labelled fields. The key,
-			     like the OCR page's, is sent with each request and never stored. -->
+			     Same shape as the row above. Where the row above has its player,
+			     this row has a Generate button, then a progress bar while Gemini
+			     works, then the player. The key, like the OCR page's, is sent with
+			     each request and never stored. -->
 			<div class="melody-player" id="recitePlayer">
-				<audio id="recite_audio" controls></audio>
-				<!-- Fields on one line, the button under them; both start where the
-				     row above starts its label, because the players are the same width. -->
-				<div class="recite-controls">
-					<div class="recite-fields">
-						<div>
-							<label for="recite_voice">Gemini voice</label>
-							<select id="recite_voice">
-								{% for v in recitation_voices %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
-							</select>
-						</div>
-						<div>
-							<label for="recite_api_key">Gemini API key</label>
-							<input type="password" id="recite_api_key" autocomplete="off"
-							       placeholder="{{ 'Set on server, or enter yours' if recitation_server_key else 'Enter your key' }}">
-						</div>
+				<div class="recite-slot">
+					<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Generate</button>
+					<div class="progress" id="recite_progress" style="display:none;">
+						<div class="progress-bar" id="recite_progress_bar" role="progressbar" style="width:0%">0%</div>
 					</div>
-					<div>
-						<button type="button" class="btn btn-primary" id="recite_button" onclick="reciteVerse();">Recite this verse in the selected melody (AI)</button>
-						<span id="recite_message"></span>
-					</div>
+					<audio id="recite_audio" controls style="display:none;"></audio>
 				</div>
+				<div>
+					<label for="recite_voice" class="player-label">AI recitation with Gemini voice</label>
+					<select id="recite_voice">
+						{% for v in recitation_voices %}<option value="{{ v }}"{% if v == recitation_default_voice %} selected{% endif %}>{{ v }}</option>{% endfor %}
+					</select>
+				</div>
+				<div class="recite-key">
+					<label for="recite_api_key">Gemini API key</label>
+					<input type="password" id="recite_api_key" autocomplete="off"
+					       placeholder="{{ 'Set on server' if recitation_server_key else 'Enter your key' }}">
+				</div>
+				<div id="recite_message"></div>
 			</div>
 			<!-- What went into the recitation, closed by default; filled by reciteVerse(). -->
 			<div id="recite_details" style="display:none;">
@@ -615,6 +614,10 @@
 				showMelodyPlayer();
 				update_melody();
 				saveMelodyState();
+				if (typeof refreshReciteSlot === "function") {
+					forgetRecitationsUnlessVerse(document.getElementById("text_input").value);
+					refreshReciteSlot();
+				}
 			} else {
 				hideMelodyPlayer();
 				clearMelodyState();
@@ -704,17 +707,74 @@
 	{% if recitation_available %}
 	// AI recitation (local-only): send the verse, the meter and the reciter
 	// chosen above to /api/recite, and play the recitation it returns (Gemini's
-	// level chant with that reciter's melody put on). Only errors are shown.
-	async function reciteVerse() {
-		var btn = document.getElementById("recite_button");
-		var msg = document.getElementById("recite_message");
+	// level chant with that reciter's melody put on).
+	//
+	// Each recitation is kept, by reciter and voice, for as long as the verse
+	// stays the same, so switching back to a voice already heard plays at once.
+	// A new verse (Identify Meter on different text, or clearing the texts)
+	// empties the store.
+	var reciteTakes = {verse: null, byKey: {}};
+	var RECITE_SECONDS = 30;  // rough time for Gemini plus re-pitching; only drives the bar
+
+	function reciteKey() {
+		return melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
+	}
+
+	function forgetRecitationsUnlessVerse(verse) {
+		if (reciteTakes.verse !== verse) reciteTakes = {verse: verse, byKey: {}};
+	}
+
+	// Show what belongs in the slot for the current reciter and voice: the
+	// player if that recitation was made already, otherwise Generate.
+	function refreshReciteSlot() {
+		var take = reciteTakes.verse === document.getElementById("text_input").value
+			? reciteTakes.byKey[reciteKey()] : null;
 		var player = document.getElementById("recite_audio");
-		setButtonLoading(btn, true);
-		msg.textContent = "";
+		document.getElementById("recite_progress").style.display = "none";
+		document.getElementById("recite_message").textContent = take ? take.message : "";
+		if (take && take.wav) {
+			if (player.dataset.key !== reciteKey()) {
+				player.src = "data:audio/wav;base64," + take.wav;
+				player.dataset.key = reciteKey();
+			}
+			player.style.display = "";
+			document.getElementById("recite_button").style.display = "none";
+		} else {
+			player.pause();
+			player.style.display = "none";
+			document.getElementById("recite_button").style.display = "";
+		}
+		showReciteDetails(take ? take.data : {});
+	}
+
+	// The OCR page's kind of bar: it runs on an estimate, holds at 99% until
+	// the answer comes, and is replaced by the player when it does.
+	function startReciteProgress() {
+		var box = document.getElementById("recite_progress");
+		var bar = document.getElementById("recite_progress_bar");
+		var t0 = Date.now();
+		bar.style.width = "0%";
+		bar.textContent = "0%";
+		box.style.display = "";
+		return setInterval(function () {
+			var pct = Math.min(99, Math.floor((Date.now() - t0) / (RECITE_SECONDS * 10)));
+			bar.style.width = pct + "%";
+			bar.textContent = pct >= 99 ? "99%..." : pct + "%";
+		}, 300);
+	}
+
+	async function reciteVerse() {
+		var verse = document.getElementById("text_input").value;
+		var key = reciteKey();
+		forgetRecitationsUnlessVerse(verse);
+		document.getElementById("recite_button").style.display = "none";
+		document.getElementById("recite_message").textContent = "";
+		var timer = startReciteProgress();
+		var take = {wav: null, data: {}, message: ""};
 		try {
 			var s = getSidebarSettings();
 			var fd = new FormData();
-			fd.append("input_text", document.getElementById("text_input").value);
+			fd.append("input_text", verse);
 			fd.append("from_scheme", s.from_scheme);
 			fd.append("melody_key", currentMelodyKey);
 			fd.append("reciter", melodySelectElement.value);
@@ -722,26 +782,35 @@
 			fd.append("api_key", document.getElementById("recite_api_key").value.trim());
 			var resp = await fetch("/api/recite", {method: "POST", body: fd});
 			var data = await resp.json();
-			var wav = data.corrected_wav_base64 || data.audio_wav_base64;
-			if (wav) {
-				player.src = "data:audio/wav;base64," + wav;
-				player.play();
-			}
+			take.data = data;
+			take.wav = data.corrected_wav_base64 || data.audio_wav_base64 || null;
 			// Say something only when the reciter's melody could not be put on.
-			if (data.error) msg.textContent = data.error;
-			else if (!data.corrected_wav_base64) msg.textContent = (data.notes || []).join(" ");
-			showReciteDetails(data);
+			if (data.error) take.message = data.error;
+			else if (!data.corrected_wav_base64) take.message = (data.notes || []).join(" ");
 		} catch (e) {
-			msg.textContent = "Recitation failed: " + e;
+			take.message = "Recitation failed: " + e;
 		} finally {
-			setButtonLoading(btn, false);
+			clearInterval(timer);
+		}
+		// Only a take with audio is kept; after an error, Generate comes back.
+		if (take.wav) reciteTakes.byKey[key] = take;
+		if (reciteKey() !== key) return;  // the voice or reciter changed meanwhile
+		refreshReciteSlot();
+		if (!take.wav) {
+			document.getElementById("recite_message").textContent = take.message;
+			showReciteDetails(take.data);
+		} else {
+			document.getElementById("recite_audio").play();
 		}
 	}
+
+	document.getElementById("recite_voice").addEventListener("change", refreshReciteSlot);
+	melodySelectElement.addEventListener("change", refreshReciteSlot);
 
 	// Fill the three fold-out sections from /api/recite's answer.
 	function showReciteDetails(data) {
 		var box = document.getElementById("recite_details");
-		if (!data.style_prompt) { box.style.display = "none"; return; }
+		if (!data || !data.style_prompt) { box.style.display = "none"; return; }
 		document.getElementById("recite_prompt").textContent = data.style_prompt;
 		document.getElementById("recite_sargam").textContent = data.sargam || "";
 		drawPitchGraph(document.getElementById("recite_graph"), data.graph);

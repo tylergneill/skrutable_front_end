@@ -1121,6 +1121,7 @@ def inject_recitation_flag():
 	import recitation
 	return {
 		"recitation_available": True, "recitation_voices": recitation.VOICES,
+		"recitation_default_voice": recitation.DEFAULT_VOICE,
 		# whether a key on the server (.env) can stand in for the user's own
 		"recitation_server_key": bool(os.environ.get("GEMINI_API_KEY")),
 	}

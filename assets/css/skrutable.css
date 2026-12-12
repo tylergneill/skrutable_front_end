@@ -752,26 +752,46 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 	max-width: 300px;
 }
 
-/* AI recitation row (local-only, ./launch.sh --recite) */
-.recite-controls {
-	display: flex;
-	flex-direction: column;
-	gap: 0.6rem;
+/* Labels of the player rows share one width, so their dropdowns line up. */
+.melody-player .player-label {
+	display: inline-block;
+	width: 15.5rem;
 }
 
-.recite-fields {
+.melody-player select {
+	width: 13rem;
+}
+
+/* AI recitation row (local-only, ./launch.sh --recite) */
+.recite-slot {
+	/* Holds Generate, then the progress bar, then the player, in the space
+	   the row above gives its player; tall enough for the player, so the
+	   row doesn't jump as one replaces another. */
+	width: 300px;
+	flex-shrink: 0;
+	min-height: 54px;
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.6rem 1.5rem;
+}
+
+.recite-slot .progress {
+	margin-bottom: 0;
+}
+
+.recite-key {
+	margin-left: auto;
 }
 
 #recite_api_key {
-	width: 15rem;
+	width: 11rem;
 }
 
 #recite_message {
-	margin-left: 0.75rem;
+	flex-basis: 100%;
+}
+
+#recite_message:empty {
+	display: none;
 }
 
 /* AI recitation details */
@@ -1049,6 +1069,15 @@ table tbody tr:nth-child(even) {
 	.melody-player select {
 		max-width: 100%;
 		width: 100%;
+	}
+
+	.melody-player .player-label,
+	.recite-slot {
+		width: 100%;
+	}
+
+	.recite-key {
+		margin-left: 0;
 	}
 
 	/* GRETIL results table horizontal scroll */
