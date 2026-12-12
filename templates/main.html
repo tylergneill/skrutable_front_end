@@ -79,8 +79,8 @@
 					</select>
 				</div>
 				<div class="recite-key">
-					<!-- Worded as on the OCR page; "required" only when no key is set on the server. -->
-					<label for="recite_api_key">API key{{ '' if recitation_server_key else ' (required)' }}</label>
+					<!-- Worded as on the OCR page. A key in .env still stands in when this is left empty. -->
+					<label for="recite_api_key">API key (required)</label>
 					<input type="password" id="recite_api_key" autocomplete="current-password"
 					       placeholder="Enter your Gemini API key">
 				</div>
