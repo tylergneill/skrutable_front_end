@@ -55,6 +55,11 @@ Under it, three sections open on demand, all filled from the same answer:
   the reciter pauses. A syllable that moves from one note to another
   shows both, run together ("GạPạ"), with a dot under the vowel for the
   octave below Sa and over it for the octave above (`shown_svara`).
+  Under the names is a second row like the first, "AI recitation of
+  sargam with Gemini voice", with its own voice and Generate, using the
+  key above (action `sargam`). It chants the note names themselves in the
+  reciter's melody, one name per note, so a syllable sung on two notes
+  gives two names. See "The sargam recitation" below.
 
 `/api/recite` still takes an uploaded recording (`recording`) and its text
 (`reference_text`), and `sargam_alignment` in recitation.py writes a
@@ -132,3 +137,31 @@ recording's melody under its syllables, both for working offline.
   any public use of output made in their style.
 - Gemini can copy a voice only with that person's recorded consent, so the
   prebuilt voices are used.
+
+## The sargam recitation
+
+The note names are recited with the same trick as the verse: Gemini chants
+them on one level note, then WORLD gives each name the reciter's pitch.
+The difference is the rhythm. A verse has only long and short syllables,
+but a syllable sung on two notes now gives two names, so the names come in
+three lengths.
+
+1. **Notes from the reciter** (`sargam_notes`). Each syllable of the verse
+   takes the reciter's svara(s) on the matching syllable of the recording.
+   A syllable that moves between two notes is split where the reciter's
+   pitch turns (`_turn_time`: the point that best divides frames nearer the
+   first note from frames nearer the second, kept within 20-80% of the
+   syllable): a long syllable becomes two short names, a short one two
+   quick names. A syllable the tracker heard no pitch on keeps the note
+   before it. Where the reciter pauses, the name gets a breath after it.
+2. **Prompt** (`build_sargam_prompt`, `sargam_text`). The names go to
+   Gemini in Devanagari (सा रे ग म प ध नि), one line per verse line, with
+   long, short and quick spelled out as four, two and one beats.
+3. **Timing and pitch** (`correct_sargam`). Gemini's chant is cut at its
+   note names (`cut_by_syllables`, with quick = half a short), and each
+   name is stretched or squeezed to the length the reciter gave that note,
+   at Gemini's overall pace. So the timing comes from the reciter even
+   where Gemini evens it out. Each name then gets the reciter's pitch
+   curve over that note, shifted to Gemini's register, as in step 5 above.
+   The terminal prints the wanted and resulting pitch of every name.
+

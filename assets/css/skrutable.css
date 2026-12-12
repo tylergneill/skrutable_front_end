@@ -778,6 +778,7 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 
 /* Generate and the progress bar sit centered under the player above. */
 #recite_button,
+#sargam_button,
 .recite-slot .progress {
 	width: 70%;
 	height: 34px;
@@ -796,12 +797,25 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 	width: 15rem;
 }
 
-#recite_message {
+#recite_message,
+#sargam_message {
 	flex-basis: 100%;
 }
 
-#recite_message:empty {
+#recite_message:empty,
+#sargam_message:empty {
 	display: none;
+}
+
+/* The sargam row sits inside the Sargam fold-out, under the note names;
+   its label is longer than the rows above and needn't line up with them. */
+#sargamPlayer {
+	margin-top: 0.5rem;
+}
+
+#sargamPlayer .player-label {
+	width: auto;
+	margin-right: 0.5rem;
 }
 
 /* AI recitation details */
@@ -1107,12 +1121,18 @@ table tbody tr:nth-child(even) {
 	}
 
 	#recite_button,
+	#sargam_button,
 	.recite-slot .progress {
 		width: 100%;
 	}
 
-	#recite_message {
+	#recite_message,
+	#sargam_message {
 		order: 4;
+	}
+
+	#sargamPlayer .player-label {
+		width: 100%;
 	}
 
 	/* The melody row likewise: pick the reciter, then play. */

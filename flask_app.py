@@ -1140,6 +1140,57 @@ if RECITATION_ENABLED:
 			traceback.print_exc()
 			return jsonify({"error": f"Recitation broke: {type(e).__name__}: {e} (traceback in the terminal)"}), 500
 
+	def _recite_sargam(plan, V, form, input_text, from_scheme):
+		"""
+		The sargam recitation: Gemini chants the reciter's note names for this
+		verse (one name per note, so a syllable sung on two notes gives two),
+		and correct_sargam gives each name the reciter's pitch and timing.
+		Returns JSON with style_prompt, notes, audio_wav_base64 (Gemini's
+		audio) and corrected_wav_base64 (the finished recitation), the last
+		two null without a key.
+		"""
+		import base64
+		import recitation
+		_, weights_lines = recitation.scansion_lines(V, T)
+		note_lines = recitation.sargam_notes(plan, weights_lines)
+		prompt = recitation.build_sargam_prompt(note_lines)
+		result = {"style_prompt": prompt, "notes": [], "audio_wav_base64": None, "corrected_wav_base64": None}
+		api_key = form.get("api_key", "").strip() or None
+		if not (api_key or os.environ.get("GEMINI_API_KEY")):
+			result["notes"].append("No Gemini API key was given, so only the prompt was made.")
+			return jsonify(result)
+		voice = form.get("voice") or recitation.DEFAULT_VOICE
+		try:
+			wav = recitation.synthesize(recitation.sargam_text(note_lines), prompt, voice=voice, api_key=api_key)
+		except Exception as e:
+			return jsonify({**result, "error": f"Gemini failed: {e}"}), 502
+		result["audio_wav_base64"] = base64.b64encode(wav).decode("ascii")
+		# Kept on disk like the verse takes, so it can be re-corrected later.
+		import json
+		from datetime import datetime
+		from zoneinfo import ZoneInfo
+		stamp = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d_%H%M%S")
+		take = os.path.join(tempfile.gettempdir(), "skrutable-recite-takes", stamp + "-sargam")
+		os.makedirs(take, exist_ok=True)
+		with open(os.path.join(take, "gemini.wav"), "wb") as f:
+			f.write(wav)
+		with open(os.path.join(take, "take.json"), "w", encoding="utf-8") as f:
+			json.dump({
+				"kind": "sargam", "input_text": input_text, "from_scheme": from_scheme,
+				"melody_key": form.get("melody_key", ""), "reciter": form.get("reciter", ""), "voice": voice,
+			}, f, ensure_ascii=False, indent=1)
+		try:
+			fixed, fix_notes = recitation.correct_sargam(wav, note_lines, plan)
+		except ValueError as e:
+			result["notes"].append(f"No pitch-corrected version: {e}")
+			return jsonify(result)
+		with open(os.path.join(take, "corrected.wav"), "wb") as f:
+			f.write(fixed)
+		print(f"[recite] saved this sargam take in {take}", file=sys.stderr)
+		result["corrected_wav_base64"] = base64.b64encode(fixed).decode("ascii")
+		result["notes"] += fix_notes
+		return jsonify(result)
+
 	def _recite():
 		"""
 		Recite input_text in the style of one single-voice model recording.
@@ -1149,8 +1200,9 @@ if RECITATION_ENABLED:
 		an uploaded file `recording`; and optionally reference_text (the words
 		the recording sings), voice, api_key (the user's own Gemini key, used
 		for this request only and never stored; GEMINI_API_KEY on the server
-		is the fallback), and action "prompt" to skip Gemini. With no key at
-		all, only the prompt comes back.
+		is the fallback), and action "prompt" to skip Gemini, or "sargam" to
+		recite the reciter's note names instead of the verse (_recite_sargam).
+		With no key at all, only the prompt comes back.
 
 		Returns JSON with style_prompt, notes, sa_hz,
 		audio_wav_base64 (Gemini's audio, null unless Gemini was called),
@@ -1200,6 +1252,9 @@ if RECITATION_ENABLED:
 				plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V)
 			except ValueError as e:
 				return jsonify({"error": str(e)}), 422
+
+		if action == "sargam":
+			return _recite_sargam(plan, V, form, input_text, from_scheme)
 
 		audio_b64 = corrected_b64 = None
 		notes = list(plan.notes)

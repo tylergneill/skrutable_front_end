@@ -104,6 +104,24 @@
 				<details class="recite-detail">
 					<summary>Sargam</summary>
 					<pre id="recite_sargam"></pre>
+					<!-- The note names themselves, chanted in the melody: the same
+					     kind of row as above, using the key field above. -->
+					<div class="melody-player visible" id="sargamPlayer">
+						<div class="recite-slot">
+							<button type="button" class="btn btn-primary" id="sargam_button" onclick="reciteSargam();">Generate</button>
+							<div class="progress" id="sargam_progress" style="display:none;">
+								<div class="progress-bar" id="sargam_progress_bar" role="progressbar" style="width:0%">0%</div>
+							</div>
+							<audio id="sargam_audio" controls style="display:none;"></audio>
+						</div>
+						<div>
+							<label for="sargam_voice" class="player-label">AI recitation of sargam with Gemini voice</label>
+							<select id="sargam_voice">
+								{% for v in recitation_voices %}<option value="{{ v }}"{% if v == recitation_default_voice %} selected{% endif %}>{{ v }}</option>{% endfor %}
+							</select>
+						</div>
+						<div id="sargam_message"></div>
+					</div>
 				</details>
 			</div>
 			{% endif %}
@@ -706,109 +724,139 @@
 	}
 
 	{% if recitation_available %}
-	// AI recitation (local-only): send the verse, the meter and the reciter
-	// chosen above to /api/recite, and play the recitation it returns (Gemini's
-	// level chant with that reciter's melody put on).
+	// AI recitation (local-only). Two rows work the same way: the verse
+	// itself, and (under the Sargam view) the reciter's note names. Each
+	// sends the verse, the meter and the reciter chosen above to /api/recite
+	// and plays what comes back: Gemini's level chant with that reciter's
+	// melody put on.
 	//
-	// Each recitation is kept, by reciter and voice, for as long as the verse
-	// stays the same, so switching back to a voice already heard plays at once.
-	// A new verse (Identify Meter on different text, or clearing the texts)
-	// empties the store.
-	var reciteTakes = {verse: null, byKey: {}};
+	// Each recitation is kept, by meter, reciter and voice, for as long as
+	// the verse stays the same, so switching back to a voice already heard
+	// plays at once. A new verse (Identify Meter on different text) empties
+	// the store; a different verse in the text box never finds an old take.
 	var RECITE_SECONDS = 15;  // usual time for Gemini plus re-pitching; only drives the bar
+	var reciteVerseText = null;
 
-	function reciteKey() {
-		return currentMelodyKey + "|" + melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
+	// One row: Generate, then a progress bar, then the player, in one slot.
+	// `ids` names its elements; `action` is sent to /api/recite; `onShow`
+	// gets the answer of the take now shown (or {} when there is none).
+	function makeReciteRow(ids, action, onShow) {
+		var el = function (k) { return document.getElementById(ids[k]); };
+		var row = {takes: {}};
+
+		row.key = function () {
+			return currentMelodyKey + "|" + melodySelectElement.value + "|" + el("voice").value;
+		};
+
+		// Show what belongs in the slot for the current reciter and voice: the
+		// player if that recitation was made already, otherwise Generate.
+		row.refresh = function () {
+			var take = reciteVerseText === document.getElementById("text_input").value
+				? row.takes[row.key()] : null;
+			var player = el("audio");
+			el("progress").style.display = "none";
+			el("message").textContent = take ? take.message : "";
+			if (take && take.wav) {
+				// Load it only if the player holds a different take: the same
+				// reciter and voice on another verse is a different take.
+				if (player.reciteTake !== take) {
+					player.src = "data:audio/wav;base64," + take.wav;
+					player.reciteTake = take;
+				}
+				player.style.display = "";
+				el("button").style.display = "none";
+			} else {
+				player.pause();
+				player.style.display = "none";
+				el("button").style.display = "";
+			}
+			if (onShow) onShow(take ? take.data : {});
+		};
+
+		// The OCR page's kind of bar: it runs on an estimate, holds at 99%
+		// until the answer comes, and is replaced by the player when it does.
+		function startProgress() {
+			var bar = el("bar"), t0 = Date.now();
+			bar.style.width = "0%";
+			bar.textContent = "0%";
+			el("progress").style.display = "";
+			return setInterval(function () {
+				var pct = Math.min(99, Math.floor((Date.now() - t0) / (RECITE_SECONDS * 10)));
+				bar.style.width = pct + "%";
+				bar.textContent = pct >= 99 ? "99%..." : pct + "%";
+			}, 300);
+		}
+
+		row.generate = async function () {
+			var verse = document.getElementById("text_input").value;
+			var key = row.key();
+			forgetRecitationsUnlessVerse(verse);
+			el("button").style.display = "none";
+			el("message").textContent = "";
+			var timer = startProgress();
+			var take = {wav: null, data: {}, message: ""};
+			try {
+				var s = getSidebarSettings();
+				var fd = new FormData();
+				fd.append("action", action);
+				fd.append("input_text", verse);
+				fd.append("from_scheme", s.from_scheme);
+				fd.append("melody_key", currentMelodyKey);
+				fd.append("reciter", melodySelectElement.value);
+				fd.append("voice", el("voice").value);
+				fd.append("api_key", document.getElementById("recite_api_key").value.trim());
+				var resp = await fetch("/api/recite", {method: "POST", body: fd});
+				var data = await resp.json();
+				take.data = data;
+				take.wav = data.corrected_wav_base64 || data.audio_wav_base64 || null;
+				// Say something only when the reciter's melody could not be put on.
+				if (data.error) take.message = data.error;
+				else if (!data.corrected_wav_base64) take.message = (data.notes || []).join(" ");
+			} catch (e) {
+				take.message = "Recitation failed: " + e;
+			} finally {
+				clearInterval(timer);
+			}
+			// Only a take with audio is kept; after an error, Generate comes back.
+			if (take.wav && reciteVerseText === verse) row.takes[key] = take;
+			if (row.key() !== key) return;  // the voice or reciter changed meanwhile
+			row.refresh();
+			if (!take.wav) {
+				el("message").textContent = take.message;
+				if (onShow) onShow(take.data);
+			} else {
+				el("audio").play();
+			}
+		};
+
+		el("voice").addEventListener("change", row.refresh);
+		melodySelectElement.addEventListener("change", row.refresh);
+		return row;
 	}
+
+	var verseRow = makeReciteRow(
+		{button: "recite_button", progress: "recite_progress", bar: "recite_progress_bar",
+		 audio: "recite_audio", voice: "recite_voice", message: "recite_message"},
+		"recite", showReciteDetails);
+	var sargamRow = makeReciteRow(
+		{button: "sargam_button", progress: "sargam_progress", bar: "sargam_progress_bar",
+		 audio: "sargam_audio", voice: "sargam_voice", message: "sargam_message"},
+		"sargam", null);
 
 	function forgetRecitationsUnlessVerse(verse) {
-		if (reciteTakes.verse !== verse) reciteTakes = {verse: verse, byKey: {}};
+		if (reciteVerseText === verse) return;
+		reciteVerseText = verse;
+		verseRow.takes = {};
+		sargamRow.takes = {};
 	}
 
-	// Show what belongs in the slot for the current reciter and voice: the
-	// player if that recitation was made already, otherwise Generate.
 	function refreshReciteSlot() {
-		var take = reciteTakes.verse === document.getElementById("text_input").value
-			? reciteTakes.byKey[reciteKey()] : null;
-		var player = document.getElementById("recite_audio");
-		document.getElementById("recite_progress").style.display = "none";
-		document.getElementById("recite_message").textContent = take ? take.message : "";
-		if (take && take.wav) {
-			// Load it only if the player holds a different take: the same
-			// reciter and voice on another verse is a different take.
-			if (player.reciteTake !== take) {
-				player.src = "data:audio/wav;base64," + take.wav;
-				player.reciteTake = take;
-			}
-			player.style.display = "";
-			document.getElementById("recite_button").style.display = "none";
-		} else {
-			player.pause();
-			player.style.display = "none";
-			document.getElementById("recite_button").style.display = "";
-		}
-		showReciteDetails(take ? take.data : {});
+		verseRow.refresh();
+		sargamRow.refresh();
 	}
 
-	// The OCR page's kind of bar: it runs on an estimate, holds at 99% until
-	// the answer comes, and is replaced by the player when it does.
-	function startReciteProgress() {
-		var box = document.getElementById("recite_progress");
-		var bar = document.getElementById("recite_progress_bar");
-		var t0 = Date.now();
-		bar.style.width = "0%";
-		bar.textContent = "0%";
-		box.style.display = "";
-		return setInterval(function () {
-			var pct = Math.min(99, Math.floor((Date.now() - t0) / (RECITE_SECONDS * 10)));
-			bar.style.width = pct + "%";
-			bar.textContent = pct >= 99 ? "99%..." : pct + "%";
-		}, 300);
-	}
-
-	async function reciteVerse() {
-		var verse = document.getElementById("text_input").value;
-		var key = reciteKey();
-		forgetRecitationsUnlessVerse(verse);
-		document.getElementById("recite_button").style.display = "none";
-		document.getElementById("recite_message").textContent = "";
-		var timer = startReciteProgress();
-		var take = {wav: null, data: {}, message: ""};
-		try {
-			var s = getSidebarSettings();
-			var fd = new FormData();
-			fd.append("input_text", verse);
-			fd.append("from_scheme", s.from_scheme);
-			fd.append("melody_key", currentMelodyKey);
-			fd.append("reciter", melodySelectElement.value);
-			fd.append("voice", document.getElementById("recite_voice").value);
-			fd.append("api_key", document.getElementById("recite_api_key").value.trim());
-			var resp = await fetch("/api/recite", {method: "POST", body: fd});
-			var data = await resp.json();
-			take.data = data;
-			take.wav = data.corrected_wav_base64 || data.audio_wav_base64 || null;
-			// Say something only when the reciter's melody could not be put on.
-			if (data.error) take.message = data.error;
-			else if (!data.corrected_wav_base64) take.message = (data.notes || []).join(" ");
-		} catch (e) {
-			take.message = "Recitation failed: " + e;
-		} finally {
-			clearInterval(timer);
-		}
-		// Only a take with audio is kept; after an error, Generate comes back.
-		if (take.wav) reciteTakes.byKey[key] = take;
-		if (reciteKey() !== key) return;  // the voice or reciter changed meanwhile
-		refreshReciteSlot();
-		if (!take.wav) {
-			document.getElementById("recite_message").textContent = take.message;
-			showReciteDetails(take.data);
-		} else {
-			document.getElementById("recite_audio").play();
-		}
-	}
-
-	document.getElementById("recite_voice").addEventListener("change", refreshReciteSlot);
-	melodySelectElement.addEventListener("change", refreshReciteSlot);
+	function reciteVerse() { return verseRow.generate(); }
+	function reciteSargam() { return sargamRow.generate(); }
 
 	// Fill the three fold-out sections from /api/recite's answer.
 	function showReciteDetails(data) {
