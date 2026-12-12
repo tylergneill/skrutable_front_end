@@ -755,7 +755,8 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 /* Labels of the player rows share one width, so their dropdowns line up. */
 .melody-player .player-label {
 	display: inline-block;
-	width: 13.5rem;  /* just past the longer label, "AI recitation with Gemini voice" */
+	width: 15rem;  /* just past the longer label, "AI recitation with Gemini voice" */
+	white-space: nowrap;
 }
 
 .melody-player select {
