@@ -1081,13 +1081,38 @@ table tbody tr:nth-child(even) {
 		width: 100%;
 	}
 
+	/* Each field takes the full width, its label above it. */
+	.melody-player > div,
 	.melody-player .player-label,
-	.recite-slot {
+	.melody-player label {
+		display: block;
+		width: 100%;
+	}
+
+	#recite_api_key {
 		width: 100%;
 	}
 
 	.recite-key {
 		margin-left: 0;
+	}
+
+	/* The recite row in the order it is used: voice, key, then Generate,
+	   where the progress bar and the player then appear, full width. */
+	.recite-slot {
+		order: 3;
+		width: 100%;
+		min-height: 0;
+		justify-content: flex-start;
+	}
+
+	#recite_button,
+	.recite-slot .progress {
+		width: 100%;
+	}
+
+	#recite_message {
+		order: 4;
 	}
 
 	/* GRETIL results table horizontal scroll */
