@@ -1115,6 +1115,11 @@ table tbody tr:nth-child(even) {
 		order: 4;
 	}
 
+	/* The melody row likewise: pick the reciter, then play. */
+	#melodyPlayer audio {
+		order: 2;
+	}
+
 	/* GRETIL results table horizontal scroll */
 	.table-scroll {
 		overflow-x: auto;
