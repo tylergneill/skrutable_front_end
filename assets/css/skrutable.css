@@ -779,13 +779,13 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 /* Generate and the progress bar sit centered under the player above. */
 #recite_button,
 .recite-slot .progress {
-	width: 80%;
-	height: 44px;
+	width: 70%;
+	height: 34px;
 	margin-bottom: 0;
 }
 
 .recite-slot .progress-bar {
-	line-height: 44px;
+	line-height: 34px;
 }
 
 .recite-key {
