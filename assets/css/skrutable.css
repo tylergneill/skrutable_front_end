@@ -755,11 +755,11 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 /* Labels of the player rows share one width, so their dropdowns line up. */
 .melody-player .player-label {
 	display: inline-block;
-	width: 15.5rem;
+	width: 13.5rem;  /* just past the longer label, "AI recitation with Gemini voice" */
 }
 
 .melody-player select {
-	width: 13rem;
+	width: 12rem;
 }
 
 /* AI recitation row (local-only, ./launch.sh --recite) */
@@ -772,10 +772,19 @@ textarea:focus, input[type="text"]:focus, input[type="password"]:focus, select:f
 	min-height: 54px;
 	display: flex;
 	align-items: center;
+	justify-content: center;
 }
 
+/* Generate and the progress bar sit centered under the player above. */
+#recite_button,
 .recite-slot .progress {
+	width: 80%;
+	height: 44px;
 	margin-bottom: 0;
+}
+
+.recite-slot .progress-bar {
+	line-height: 44px;
 }
 
 .recite-key {
