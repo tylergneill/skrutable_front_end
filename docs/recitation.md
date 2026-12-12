@@ -31,7 +31,9 @@ An exported `GEMINI_API_KEY` works too.
 With `--recite`, a second row appears under the melody player, laid out
 like it: where the row above has its player, a Generate button; then "AI
 recitation with Gemini voice" with a voice dropdown lined up under the
-reciter dropdown; then the "Gemini API key" field at the far right.
+reciter dropdown; then the API key field at the far right, worded as on the OCR page ("API key
+(required)", "Enter your Gemini API key"; "required" is dropped when a key
+is set on the server).
 Generate has Gemini chant the verse in the main text box on the melody of
 the reciter picked in the row above. While it works, a progress bar (an
 estimate, as on the OCR page) takes the button's place, and the player
