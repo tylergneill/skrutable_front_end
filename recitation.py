@@ -80,7 +80,9 @@ VOICING_GATE_DB = 15.0
 MIN_PAUSE_SECONDS = 0.2
 
 # Relative length of a light (laghu) and heavy (guru) syllable, in beats.
-BEATS = {"l": 1.0, "g": 2.0}
+# "h" (half a light syllable) is used only for the sargam recitation, where a
+# light syllable sung on two notes becomes two note names.
+BEATS = {"l": 1.0, "g": 2.0, "h": 0.5}
 
 # A syllable just before a pause is stretched by this factor (chanters linger there).
 PHRASE_FINAL_STRETCH = 1.5
@@ -935,6 +937,37 @@ def write_wav_bytes(x, fs):
 	return buf.getvalue()
 
 
+def _finish_pitch_line(target, f0, wobble):
+	"""
+	Turn a target pitch line (Hz per WORLD frame, NaN where nothing was set)
+	into the f0 that WORLD synthesizes: frames with no target keep the voice's
+	own pitch, gaps are bridged, steps between notes are smoothed, `wobble`
+	(0..1) of the voice's own wobble around its note is kept, and unvoiced
+	frames stay at 0. `f0` is the voice's own pitch on the same frames.
+	`target` is filled in place where it had no pitch (the caller's check
+	reads it afterwards).
+	"""
+	# Syllables without a note keep the speaker's pitch, moved like the rest.
+	missing = np.isnan(target) & (f0 > 0)
+	target[missing] = f0[missing]
+	# Bridge the frames that still have no pitch (silence, unvoiced
+	# consonants) from their neighbours before smoothing. Left at zero, they
+	# would drag the smoothed line down at the edge of every sung stretch,
+	# a growl down toward 10 Hz as each phrase starts and ends.
+	known = np.isfinite(target) & (target > 0)
+	if not known.any():
+		raise ValueError("No pitch to put on the recited audio.")
+	log_t = np.interp(np.arange(len(target)), np.flatnonzero(known), np.log(target[known]))
+	# Smooth the steps between notes.
+	width = max(1, int(NOTE_TRANSITION_SECONDS / 0.005))
+	log_t = np.convolve(np.pad(log_t, width, mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), mode="same")[width:-width]
+	# Keep some of the voice's own wobble around its note.
+	voiced = f0 > 0
+	own = np.log(np.maximum(f0, 1.0))
+	own_smooth = np.convolve(np.pad(own, 20, mode="edge"), np.ones(41) / 41, mode="same")[20:-20]
+	return np.where(voiced, np.exp(log_t + wobble * (own - own_smooth)), 0.0)
+
+
 def correct_pitch(wav_bytes, weights_lines, plan, detail=None):
 	"""
 	Move each syllable of a recited WAV onto the reciter's svara for it.
@@ -1020,26 +1053,7 @@ def correct_pitch(wav_bytes, weights_lines, plan, detail=None):
 		# hold the first note for the first half, then glide to the second
 		frac = np.clip((t[inside] - mid) / max(end - mid, 1e-3), 0, 1)
 		target[inside] = a * (b / a) ** frac
-	# Syllables without a note keep the speaker's pitch, moved like the rest.
-	missing = np.isnan(target) & (f0 > 0)
-	target[missing] = f0[missing]
-	# Bridge the frames that still have no pitch (silence, unvoiced
-	# consonants) from their neighbours before smoothing. Left at zero, they
-	# would drag the smoothed line down at the edge of every sung stretch,
-	# a growl down toward 10 Hz as each phrase starts and ends.
-	known = np.isfinite(target) & (target > 0)
-	if not known.any():
-		raise ValueError("No pitch to put on the recited audio.")
-	log_t = np.interp(np.arange(len(target)), np.flatnonzero(known), np.log(target[known]))
-	# Smooth the steps between notes.
-	width = max(1, int(NOTE_TRANSITION_SECONDS / 0.005))
-	log_t = np.convolve(np.pad(log_t, width, mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), mode="same")[width:-width]
-	# Keep some of the voice's own wobble around its note.
-	voiced = f0 > 0
-	own = np.log(np.maximum(f0, 1.0))
-	own_smooth = np.convolve(np.pad(own, 20, mode="edge"), np.ones(41) / 41, mode="same")[20:-20]
-	wobble = 0.0 if ref_curve is not None else KEEP_WOBBLE
-	new_f0 = np.where(voiced, np.exp(log_t + wobble * (own - own_smooth)), 0.0)
+	new_f0 = _finish_pitch_line(target, f0, wobble=0.0 if ref_curve is not None else KEEP_WOBBLE)
 
 	out = pyworld.synthesize(new_f0, sp, ap, fs, frame_period=WORLD_FRAME_SECONDS * 1000)
 	out = out / max(1e-9, np.abs(out).max()) * 0.9
@@ -1072,6 +1086,228 @@ def correct_pitch(wav_bytes, weights_lines, plan, detail=None):
 		detail.update(spans=spans, before=track, after=out_track)
 	notes = [timing, f"Pitch-corrected onto the reciter's melody, moved to the voice's register (Sa about {sa_out:.0f} Hz)."]
 	return wav_out, notes
+
+
+# --- Reciting the sargam itself ---------------------------------------------
+#
+# The same pipeline, with the note names as the text: Gemini chants "sā re ga
+# …" on one level note, one name per note the reciter sings, and each name is
+# then given the reciter's pitch over that note. Unlike a verse, where Gemini's
+# own timing is kept, each name is also stretched or squeezed to that note's
+# length in the recording (at Gemini's overall pace), since a syllable sung on
+# two notes is split into two names whose lengths only the recording knows.
+
+# How each sargam name is said: Devanagari for Gemini, romanized for the prompt.
+SPOKEN_DEV = {"Sa": "सा", "re": "रे", "Re": "रे", "ga": "ग", "Ga": "ग", "ma": "म", "Ma'": "म",
+              "Pa": "प", "dha": "ध", "Dha": "ध", "ni": "नि", "Ni": "नि"}
+SPOKEN_ROMAN = {"Sa": "sā", "re": "re", "Re": "re", "ga": "ga", "Ga": "ga", "ma": "ma", "Ma'": "ma",
+                "Pa": "pa", "dha": "dha", "Dha": "dha", "ni": "ni", "Ni": "ni"}
+# Neither part of a syllable split into two notes is given less than this
+# share of it, so a quick scoop at either edge doesn't make a note of its own.
+MIN_NOTE_SHARE = 0.2
+
+
+@dataclass
+class SargamNote:
+	"""One note name of the sargam recitation."""
+	name: str  # as in SyllableSvara.svara, one note: "Ga", "low Pa"
+	weight: str  # "g", "l" or "h", for its beats (BEATS)
+	ref_start: float  # where the note is sung in the recording, seconds
+	ref_end: float
+	breath_after: bool = False  # the reciter pauses after it
+
+
+def svara_hz(name, sa_hz):
+	"""Frequency of a note name ("Ga", "low Pa", "high Sa") for a given Sa."""
+	octave = 0
+	if name.startswith("low "):
+		octave, name = -1, name[4:]
+	elif name.startswith("high "):
+		octave, name = 1, name[5:]
+	return sa_hz * 2 ** ((SARGAM.index(name) + 12 * octave) / 12)
+
+
+def _turn_time(ref_t, ref_curve, syllable, a_hz, b_hz):
+	"""
+	Where, inside a reference syllable sung on two notes, the voice moves
+	from the first (`a_hz`) to the second (`b_hz`): the moment that best
+	splits its frames into "nearer a" before and "nearer b" after. Falls back
+	to the middle of the syllable without enough pitch to go on.
+	"""
+	start, end = syllable.start, syllable.end
+	mid = (start + end) / 2
+	if ref_curve is None:
+		return mid
+	inside = (ref_t >= start) & (ref_t < end) & np.isfinite(ref_curve)
+	if inside.sum() < 4:
+		return mid
+	t, lc = ref_t[inside], np.log(ref_curve[inside])
+	nearer_b = (lc - (math.log(a_hz) + math.log(b_hz)) / 2) * np.sign(math.log(b_hz / a_hz)) > 0
+	# mismatches if the turn is before frame i: b-frames before it, a-frames from it on
+	wrong = np.concatenate([[0], np.cumsum(nearer_b)]) + np.concatenate([np.cumsum(~nearer_b[::-1])[::-1], [0]])
+	lo = int(np.ceil(MIN_NOTE_SHARE * len(t)))
+	hi = int(np.floor((1 - MIN_NOTE_SHARE) * len(t)))
+	if hi <= lo:
+		return mid
+	i = lo + int(np.argmin(wrong[lo:hi + 1]))
+	return float(t[min(i, len(t) - 1)])
+
+
+def sargam_notes(plan, weights_lines):
+	"""
+	The note names to chant for the NEW verse, line by line: for each of its
+	syllables, the reciter's svara at that position (reused position by
+	position, as correct_pitch does), split into two names where the reciter
+	moves between two notes. A heavy syllable split in two gives two light
+	names, a light one two half-light names (weight "h"). A syllable with no
+	clear pitch in the recording takes the note before it.
+	"""
+	ref = plan.reference_syllables
+	ref_t, ref_curve = _reference_curve(plan)
+	pauses = set(plan.reference_pauses)
+	lines, k, last = [], 0, "Sa"
+	for weights in weights_lines:
+		line = []
+		for w in weights:
+			r = ref[k % len(ref)]
+			parts = r.svara.split("→") if r.svara else [last]
+			if len(parts) == 1:
+				line.append(SargamNote(parts[0], w, r.start, r.end))
+			else:
+				turn = _turn_time(ref_t, ref_curve, r, svara_hz(parts[0], plan.sa_hz), svara_hz(parts[1], plan.sa_hz))
+				half = "l" if w == "g" else "h"
+				line.append(SargamNote(parts[0], half, r.start, turn))
+				line.append(SargamNote(parts[1], half, turn, r.end))
+			last = parts[-1]
+			line[-1].breath_after = (k % len(ref)) in pauses
+			k += 1
+		lines.append(line)
+	return lines
+
+
+def sargam_text(note_lines):
+	"""The note names in Devanagari, one line per pāda, for Gemini to read."""
+	out = []
+	for i, line in enumerate(note_lines):
+		end = " ॥" if i % 2 else " ।"
+		out.append(" ".join(SPOKEN_DEV[n.name.split(" ")[-1]] for n in line) + end)
+	return "\n".join(out)
+
+
+def build_sargam_prompt(note_lines):
+	"""
+	The style instruction for chanting the note names: like build_style_prompt,
+	level and steady, with three lengths counted in whole beats (long 4,
+	short 2, quick 1) so that no length is a fraction of a beat.
+	"""
+	word = {"g": "long", "l": "short", "h": "quick"}
+	numbered = []
+	for i, line in enumerate(note_lines, start=1):
+		parts = []
+		for j, n in enumerate(line):
+			parts.append(f"{SPOKEN_ROMAN[n.name.split(' ')[-1]]} ({word[n.weight]})")
+			if n.breath_after and j < len(line) - 1:
+				parts.append("(breath)")
+		numbered.append(f"Line {i}: " + " · ".join(parts))
+	return (
+		"Chant these sargam note names (sā re ga ma pa dha ni) slowly and steadily, each name "
+		"one syllable, but entirely on one single steady note: keep the pitch level from the "
+		"first name to the last, with no melody, no rise and fall, and no vibrato. "
+		"A long name gets four beats, a short name two beats and a quick name one beat. "
+		"Keep the beat even and never rush the quick names. Take a short breath where marked, "
+		"and pause at the end of each line, longer at the end of each half-verse.\n\n"
+		+ "\n".join(numbered)
+	)
+
+
+def correct_sargam(wav_bytes, note_lines, plan):
+	"""
+	Put the reciter's melody, and the reciter's timing, on Gemini's chanted
+	note names.
+
+	The WAV is cut into the names (cut_by_syllables, as for a verse), then
+	re-rendered by WORLD on a new time line: each name lasts as long as its
+	note does in the recording, scaled to Gemini's overall pace, while the
+	gaps between names (consonant gaps, breaths, line-end pauses) keep
+	Gemini's own lengths. Over each name, the pitch is the reciter's own
+	curve over that note, moved into the voice's register. Returns (WAV bytes,
+	notes); a per-note check goes to the server's terminal.
+	"""
+	import pyworld
+
+	x, fs = read_wav_bytes(wav_bytes)
+	track, f0 = analyse_audio(x, fs, WORLD_FRAME_SECONDS)
+	t = track.times
+	if not find_sung_segments(t, track.f0):
+		raise ValueError("Could not find any singing in the recited audio.")
+	notes = [n for line in note_lines for n in line]
+	spans, _ = cut_by_syllables(track, ["".join(n.weight for n in line) for line in note_lines])
+	sp = pyworld.cheaptrick(x, f0, t, fs)
+	ap = pyworld.d4c(x, f0, t, fs)
+
+	# The new time line, as matching knots on the old (input) and new (output)
+	# time axes: each name's span gets its note's length; gaps are kept.
+	sung_here = sum(e - b for b, e in spans)
+	sung_there = sum(n.ref_end - n.ref_start for n in notes)
+	pace = sung_here / max(sung_there, 1e-3)
+	knots_in, knots_out = [0.0], [0.0]
+	out_spans = []
+	for (b, e), n in zip(spans, notes):
+		gap_start = knots_out[-1] + (b - knots_in[-1])
+		length = max(0.04, (n.ref_end - n.ref_start) * pace)
+		knots_in += [b, e]
+		knots_out += [gap_start, gap_start + length]
+		out_spans.append((gap_start, gap_start + length))
+	knots_in.append(float(t[-1]))
+	knots_out.append(knots_out[-1] + (float(t[-1]) - knots_in[-2]))
+	t_out = np.arange(0.0, knots_out[-1], WORLD_FRAME_SECONDS)
+	pos = np.clip(np.interp(t_out, knots_out, knots_in) / WORLD_FRAME_SECONDS, 0, len(t) - 1)
+	i0 = np.floor(pos).astype(int)
+	i1 = np.minimum(i0 + 1, len(t) - 1)
+	frac = (pos - i0)[:, None]
+	sp_out = np.ascontiguousarray((1 - frac) * sp[i0] + frac * sp[i1])
+	ap_out = np.ascontiguousarray((1 - frac) * ap[i0] + frac * ap[i1])
+	f0_out = f0[np.rint(pos).astype(int)]
+
+	# Target pitch over each name: the reciter's curve over its note, moved
+	# so that the melody's middle sits at the voice's middle.
+	ref = plan.reference_syllables
+	ref_pitches = [p for r in ref for p in (r.pitch_start, r.pitch_end) if p]
+	speaker = track.f0[np.isfinite(track.f0)]
+	shift = float(np.median(speaker)) / float(np.median(ref_pitches))
+	ref_t, ref_curve = _reference_curve(plan)
+	target = np.full_like(f0_out, np.nan)
+	for (b, e), n in zip(out_spans, notes):
+		inside = (t_out >= b) & (t_out < e)
+		if ref_curve is not None:
+			u = n.ref_start + (t_out[inside] - b) / max(e - b, 1e-3) * (n.ref_end - n.ref_start)
+			target[inside] = shift * np.interp(u, ref_t, ref_curve, left=np.nan, right=np.nan)
+		hole = inside & np.isnan(target)
+		target[hole] = svara_hz(n.name, plan.sa_hz * shift)
+	new_f0 = _finish_pitch_line(target, f0_out, wobble=0.0)
+	out = pyworld.synthesize(new_f0, sp_out, ap_out, fs, frame_period=WORLD_FRAME_SECONDS * 1000)
+	out = out / max(1e-9, np.abs(out).max()) * 0.9
+
+	# Check each name's pitch in the output, for the terminal.
+	out_track, _ = analyse_audio(out, fs, WORLD_FRAME_SECONDS)
+	misses, report = 0, []
+	for k, ((b, e), n) in enumerate(zip(out_spans, notes)):
+		inside = (out_track.times >= b) & (out_track.times < e) & np.isfinite(out_track.f0)
+		want_in = (t_out >= b) & (t_out < e) & np.isfinite(target)
+		if not inside.any() or not want_in.any():
+			report.append(f"{k + 1} {n.name}: no pitch")
+			continue
+		want = float(np.median(target[want_in]))
+		got = float(np.median(out_track.f0[inside]))
+		off = 1200 * math.log2(got / want)
+		misses += abs(off) > 100
+		report.append(f"{k + 1} {n.name}: {b:5.2f}-{e:5.2f}s  wanted {want:5.0f}  got {got:5.0f} ({off:+.0f} cents)")
+	print(f"[recite] sargam: {len(notes) - misses} of {len(notes)} names within 100 cents of the reciter's (median) pitch", file=sys.stderr)
+	print("\n".join("[recite]   " + r for r in report), file=sys.stderr)
+	return write_wav_bytes(out, fs), [
+		f"{len(notes)} note names, timed and pitched as the reciter sings them "
+		f"(at {1 / pace:.2f}× the recording's speed)."
+	]
 
 
 # --- Putting it together -----------------------------------------------------

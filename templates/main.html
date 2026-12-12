@@ -718,7 +718,7 @@
 	var RECITE_SECONDS = 15;  // usual time for Gemini plus re-pitching; only drives the bar
 
 	function reciteKey() {
-		return melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
+		return currentMelodyKey + "|" + melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
 	}
 
 	function forgetRecitationsUnlessVerse(verse) {
@@ -734,9 +734,11 @@
 		document.getElementById("recite_progress").style.display = "none";
 		document.getElementById("recite_message").textContent = take ? take.message : "";
 		if (take && take.wav) {
-			if (player.dataset.key !== reciteKey()) {
+			// Load it only if the player holds a different take: the same
+			// reciter and voice on another verse is a different take.
+			if (player.reciteTake !== take) {
 				player.src = "data:audio/wav;base64," + take.wav;
-				player.dataset.key = reciteKey();
+				player.reciteTake = take;
 			}
 			player.style.display = "";
 			document.getElementById("recite_button").style.display = "none";
