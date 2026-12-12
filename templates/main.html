@@ -714,7 +714,7 @@
 	// A new verse (Identify Meter on different text, or clearing the texts)
 	// empties the store.
 	var reciteTakes = {verse: null, byKey: {}};
-	var RECITE_SECONDS = 30;  // rough time for Gemini plus re-pitching; only drives the bar
+	var RECITE_SECONDS = 15;  // usual time for Gemini plus re-pitching; only drives the bar
 
 	function reciteKey() {
 		return melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
