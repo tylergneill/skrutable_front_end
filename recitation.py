@@ -1270,38 +1270,6 @@ def pitch_graph(plan, syllable_lines, weights_lines, detail=None, points=12):
 	return {"lines": lines}
 
 
-# AI recitation is built only on Tyler's own recordings of each reciter's
-# melody, kept in this folder under assets/melodies with the same file names
-# as the reciters' originals beside it (e.g. generation/AryA-Madhura-Godbole.mp3
-# next to AryA-Madhura-Godbole.mp3). The originals stay for the melody player.
-GENERATION_DIR = "generation"
-
-
-def recording_stem(meter_label_hk, reciter):
-	"""File name without extension, as the melody player builds it: AryA-Madhura-Godbole."""
-	return f"{meter_label_hk}-{re.sub(r'[.]', '', reciter).replace(' ', '-')}"
-
-
-def generation_recording_path(assets_dir, meter_label_hk, reciter):
-	"""Tyler's recording of that reciter's melody, the one recitation is built on."""
-	return f"{assets_dir}/melodies/{GENERATION_DIR}/{recording_stem(meter_label_hk, reciter)}.mp3"
-
-
-def ready_recordings(assets_dir):
-	"""
-	Stems (as recording_stem gives them) of the melodies that recitation can
-	be built on: those with a recording in the generation folder and its
-	precomputed analysis beside it. The page greys out Generate for the rest.
-	"""
-	import glob
-	import os
-	ready = []
-	for path in sorted(glob.glob(f"{assets_dir}/melodies/{GENERATION_DIR}/*.mp3")):
-		if os.path.exists(reference_data_path(path)):
-			ready.append(os.path.splitext(os.path.basename(path))[0])
-	return ready
-
-
 def is_precomputed(audio_path):
 	"""Whether the recording's analysis exists, is current, and is newer than the recording."""
 	import json
@@ -1315,9 +1283,9 @@ def is_precomputed(audio_path):
 
 if __name__ == "__main__":
 	# Precompute the recordings' analysis (see precompute_reference):
-	#   python recitation.py                  every MP3 in assets/melodies and
-	#                                         its generation folder that is new
-	#                                         or changed since its last analysis
+	#   python recitation.py                  every MP3 in assets/melodies that
+	#                                         is new or changed since its last
+	#                                         analysis
 	#   python recitation.py a.mp3 b.mp3      just these, always
 	# Needs soundfile and pyworld (requirements-recite.txt); run again when a
 	# recording is added or replaced.
@@ -1325,7 +1293,7 @@ if __name__ == "__main__":
 	if sys.argv[1:]:
 		paths = sys.argv[1:]
 	else:
-		paths = sorted(glob.glob("assets/melodies/*.mp3") + glob.glob(f"assets/melodies/{GENERATION_DIR}/*.mp3"))
+		paths = sorted(glob.glob("assets/melodies/*.mp3"))
 		paths = [p for p in paths if not is_precomputed(p)]
 		if not paths:
 			print("Every recording's analysis is up to date.")

@@ -678,6 +678,16 @@
 
 	var melodySelectElement = document.getElementById("melody_option");
 	const audio_prefix = "/assets/melodies/";
+	// Recordings by meter and reciter, read from assets/melodies when the page
+	// loads (melody_files.melody_index): originals[meter][reciter] is the file
+	// the player plays, generation[meter][reciter] the re-recording that AI
+	// recitation builds on. Files are named {meter}-{code}-{reciter}.mp3.
+	var melodyIndex = {{ melody_index|tojson }};
+
+	// The reciter's name as it appears in file names: H.V. Nagaraja Rao -> HV-Nagaraja-Rao
+	function reciterSlug(reciter) {
+		return reciter.replace(/\./g, "").replace(/ /g, "-");
+	}
 	melodySelectElement.addEventListener("change", function() { update_melody(); saveMelodyState(); });
 
 	function rebuildMelodyDropdown(options) {
@@ -698,14 +708,12 @@
 			return;
 		}
 
-		audio_src_selection = audio_src_selection.replace(/ /g, "-");
-		audio_src_selection = audio_src_selection.replace(/\./g, ""); // e.g. for H.V. Nagaraja Rao
-		var audio_src_str = audio_prefix +
-							currentMelodyKey +
-							"-" +
-							audio_src_selection +
-							".mp3";
-		audioElement.src = audio_src_str;
+		var stem = (melodyIndex.originals[currentMelodyKey] || {})[reciterSlug(audio_src_selection)];
+		if (!stem) {
+			audioElement.removeAttribute("src");
+			return;
+		}
+		audioElement.src = audio_prefix + stem + ".mp3";
 	}
 
 	{% if recitation_available %}
@@ -718,18 +726,16 @@
 	// A new verse (Identify Meter on different text, or clearing the texts)
 	// empties the store.
 	var reciteTakes = {verse: null, byKey: {}};
-	// Melodies with a recording to build on (file stems such as
-	// "AryA-Madhura-Godbole"), read when the page loads; Generate is greyed
-	// out for the rest. Reload the page after adding recordings.
-	var reciteReady = new Set({{ recitation_ready|tojson }});
 	var RECITE_SECONDS = 15;  // usual time for Gemini plus re-pitching; only drives the bar
 
 	function reciteKey() {
 		return currentMelodyKey + "|" + melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
 	}
 
-	function reciteStem() {
-		return currentMelodyKey + "-" + melodySelectElement.value.replace(/ /g, "-").replace(/\./g, "");
+	// Whether the chosen reciter's version has a re-recording to build on.
+	// Generate is greyed out otherwise. Reload the page after adding recordings.
+	function reciteReady() {
+		return Boolean((melodyIndex.generation[currentMelodyKey] || {})[reciterSlug(melodySelectElement.value)]);
 	}
 
 	function forgetRecitationsUnlessVerse(verse) {
@@ -757,9 +763,9 @@
 			player.pause();
 			player.style.display = "none";
 			var button = document.getElementById("recite_button");
-			var ready = reciteReady.has(reciteStem());
+			var ready = reciteReady();
 			button.disabled = !ready;
-			button.title = ready ? "" : "No recording of this melody to build on yet";
+			button.title = ready ? "" : "No re-recording of this melody to build on yet";
 			button.style.display = "";
 		}
 		showReciteDetails(take ? take.data : {});

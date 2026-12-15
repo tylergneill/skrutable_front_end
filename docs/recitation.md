@@ -37,10 +37,14 @@ when it is left empty.
 Generate has Gemini chant the verse in the main text box on the melody of
 the reciter picked in the row above. The melody it follows is not the
 reciter's original, which the player above plays, but Tyler's own
-recording of that reciter's melody, kept under the same file name in
-`assets/melodies/generation/` (`generation/AryA-Madhura-Godbole.mp3` for
-`AryA-Madhura-Godbole.mp3`). Generate is greyed out for a reciter with no
-such recording, or whose recording has no `.pitch.json` yet; new ones show
+re-recording of that reciter's melody. Recordings in `assets/melodies` are
+named `{meter}-{code}-{reciter}.mp3`: the code's letter is one reciter's
+version of the meter's melody (A, B, C ... in the dropdown's order) and its
+number says which recording of it this is, 1 for the reciter's original and
+2 for Tyler's re-recording (`anuSTubh-A1-Madhura-Godbole.mp3` and
+`anuSTubh-A2-Tyler-Neill.mp3`). Two reciters who sing a meter alike still
+each have their own letter. Generate is greyed out for a reciter whose
+version has no 2 file yet, or whose 2 file has no `.pitch.json` yet; new ones show
 up when the page is reloaded after `make recitation-data`, so the set can
 grow one block of recordings at a time. While it works, a progress bar (an
 estimate, as on the OCR page) takes the button's place, and the player
@@ -74,7 +78,7 @@ under its own syllables, given its text; both are for working offline.
    as silence; silences of 0.2 s or more split it into sung stretches. This
    is done ahead of time: `make recitation-data` (or `python recitation.py
    [files]`) writes `<name>.pitch.json` beside each MP3 in `assets/melodies`
-   and `assets/melodies/generation` (pitch to 0.1 Hz and loudness to 1 dB
+   (pitch to 0.1 Hz and loudness to 1 dB
    every 10 ms, 1.6 MB for all 81 originals), so the server never decodes
    audio for them. Run it again after adding or replacing a recording: it
    analyses only recordings that are new or changed since their last

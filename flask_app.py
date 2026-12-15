@@ -1124,9 +1124,14 @@ def inject_recitation_flag():
 		"recitation_default_voice": recitation.DEFAULT_VOICE,
 		# whether a key on the server (.env) can stand in for the user's own
 		"recitation_server_key": bool(os.environ.get("GEMINI_API_KEY")),
-		# melodies with a recording to build on; Generate is greyed out for the rest
-		"recitation_ready": recitation.ready_recordings("assets"),
 	}
+
+@app.context_processor
+def inject_melody_index():
+	# which recording the melody player plays for each meter and reciter, and
+	# which of those AI recitation can be built on (see melody_files.py)
+	import melody_files
+	return {"melody_index": melody_files.melody_index()}
 
 if RECITATION_ENABLED:
 
@@ -1178,9 +1183,10 @@ if RECITATION_ENABLED:
 				melody_key, reciter = form.get("melody_key", ""), form.get("reciter", "")
 				if not (melody_key and reciter):
 					return jsonify({"error": "Pick a reciter in the melody player, or upload a recording."}), 400
-				audio_path = recitation.generation_recording_path("assets", melody_key, reciter)
-				if not os.path.exists(audio_path):
-					return jsonify({"error": f"No recording to build on for this melody yet ({audio_path})."}), 404
+				import melody_files
+				audio_path = melody_files.generation_recording_path(melody_key, reciter)
+				if not audio_path:
+					return jsonify({"error": f"No re-recording of {reciter}'s {melody_key} melody to build on yet."}), 404
 
 			try:
 				from_scheme, _, _ = resolve_from_scheme(input_text, form.get("from_scheme", "Auto"))
