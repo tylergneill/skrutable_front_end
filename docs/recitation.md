@@ -43,7 +43,9 @@ version of the meter's melody (A, B, C ... in the dropdown's order) and its
 number says which recording of it this is, 1 for the reciter's original and
 2 for Tyler's re-recording (`anuSTubh-A1-Madhura-Godbole.mp3` and
 `anuSTubh-A2-Tyler-Neill.mp3`). Two reciters who sing a meter alike still
-each have their own letter. Generate is greyed out for a reciter whose
+each have their own letter. The site still answers to the old names
+(`anuSTubh-Madhura-Godbole.mp3`) with the original, for the published
+extension and older links. Generate is greyed out for a reciter whose
 version has no 2 file yet, or whose 2 file has no `.pitch.json` yet; new ones show
 up when the page is reloaded after `make recitation-data`, so the set can
 grow one block of recordings at a time. While it works, a progress bar (an

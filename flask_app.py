@@ -102,6 +102,13 @@ def run_identify_meter_batch(verses, r_o, r_k_m, from_scheme):
 def serve_files(name):
 	if name.endswith('.json'):
 		abort(404)
+	if name.startswith('melodies/') and not os.path.exists(os.path.join('assets', name)):
+		# a melody asked for by its name from before the codes were added
+		# (the published extension and older links), see melody_files.py
+		import melody_files
+		stem = melody_files.stem_for_old_name(name[len('melodies/'):])
+		if stem:
+			return send_from_directory('assets', f'melodies/{stem}.mp3')
 	return send_from_directory('assets', name)
 
 # Skrutable main objects

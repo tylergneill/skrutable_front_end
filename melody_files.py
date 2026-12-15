@@ -92,3 +92,16 @@ def generation_recording_path(meter, reciter, melodies_dir=MELODIES_DIR):
 	"""
 	stem = melody_index(melodies_dir)["generation"].get(meter, {}).get(reciter_slug(reciter))
 	return os.path.join(melodies_dir, stem + ".mp3") if stem else None
+
+
+def stem_for_old_name(file_name, melodies_dir=MELODIES_DIR):
+	"""
+	The current stem for a file name from before the codes were added
+	({meter}-{reciter}.mp3, e.g. anuSTubh-Madhura-Godbole.mp3), or None.
+	The published extension and old links still ask for those names, so
+	the site keeps answering to them with the reciter's original.
+	"""
+	if not file_name.endswith(".mp3") or "-" not in file_name:
+		return None
+	meter, reciter = file_name[:-len(".mp3")].split("-", 1)
+	return melody_index(melodies_dir)["originals"].get(meter, {}).get(reciter)
