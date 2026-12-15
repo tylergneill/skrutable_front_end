@@ -292,7 +292,10 @@
 					currentMelodyOptions = JSON.parse(savedOpts);
 					rebuildMelodyDropdown(currentMelodyOptions);
 					if (savedSelected) melodySelectElement.value = savedSelected;
-					if (currentMelodyOptions.length > 0) { showMelodyPlayer(); update_melody(); }
+					if (currentMelodyOptions.length > 0) {
+						showMelodyPlayer(); update_melody();
+						if (typeof refreshReciteSlot === "function") refreshReciteSlot();
+					}
 				} catch(e) {}
 			}
 		}
@@ -715,10 +718,18 @@
 	// A new verse (Identify Meter on different text, or clearing the texts)
 	// empties the store.
 	var reciteTakes = {verse: null, byKey: {}};
+	// Melodies with a recording to build on (file stems such as
+	// "AryA-Madhura-Godbole"), read when the page loads; Generate is greyed
+	// out for the rest. Reload the page after adding recordings.
+	var reciteReady = new Set({{ recitation_ready|tojson }});
 	var RECITE_SECONDS = 15;  // usual time for Gemini plus re-pitching; only drives the bar
 
 	function reciteKey() {
 		return currentMelodyKey + "|" + melodySelectElement.value + "|" + document.getElementById("recite_voice").value;
+	}
+
+	function reciteStem() {
+		return currentMelodyKey + "-" + melodySelectElement.value.replace(/ /g, "-").replace(/\./g, "");
 	}
 
 	function forgetRecitationsUnlessVerse(verse) {
@@ -745,7 +756,11 @@
 		} else {
 			player.pause();
 			player.style.display = "none";
-			document.getElementById("recite_button").style.display = "";
+			var button = document.getElementById("recite_button");
+			var ready = reciteReady.has(reciteStem());
+			button.disabled = !ready;
+			button.title = ready ? "" : "No recording of this melody to build on yet";
+			button.style.display = "";
 		}
 		showReciteDetails(take ? take.data : {});
 	}

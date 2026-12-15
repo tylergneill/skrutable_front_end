@@ -14,7 +14,8 @@ launch-profiling-no-parallel:
 	./launch.sh --scan-profiling --no-parallel
 
 # AI recitation: precompute pitch and loudness of every model recording
-# (assets/melodies/<name>.pitch.json); rerun after adding a recording
+# (assets/melodies/<name>.pitch.json, also in generation/); rerun after
+# adding recordings: only new or changed ones are analysed
 recitation-data:
 	python recitation.py
 

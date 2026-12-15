@@ -1124,6 +1124,8 @@ def inject_recitation_flag():
 		"recitation_default_voice": recitation.DEFAULT_VOICE,
 		# whether a key on the server (.env) can stand in for the user's own
 		"recitation_server_key": bool(os.environ.get("GEMINI_API_KEY")),
+		# melodies with a recording to build on; Generate is greyed out for the rest
+		"recitation_ready": recitation.ready_recordings("assets"),
 	}
 
 if RECITATION_ENABLED:
@@ -1145,7 +1147,8 @@ if RECITATION_ENABLED:
 		Recite input_text in the style of one single-voice model recording.
 
 		Form fields: input_text, from_scheme; the recording, either melody_key
-		(the meter's HK label, as the melody player uses it) with reciter, or
+		(the meter's HK label, as the melody player uses it) with reciter,
+		which picks Tyler's recording of that reciter's melody, or
 		an uploaded file `recording` (one whole verse); and optionally voice,
 		api_key (the user's own Gemini key, used
 		for this request only and never stored; GEMINI_API_KEY on the server
@@ -1175,9 +1178,9 @@ if RECITATION_ENABLED:
 				melody_key, reciter = form.get("melody_key", ""), form.get("reciter", "")
 				if not (melody_key and reciter):
 					return jsonify({"error": "Pick a reciter in the melody player, or upload a recording."}), 400
-				audio_path = recitation.recording_path("assets", melody_key, reciter)
+				audio_path = recitation.generation_recording_path("assets", melody_key, reciter)
 				if not os.path.exists(audio_path):
-					return jsonify({"error": f"No recording found at {audio_path}."}), 404
+					return jsonify({"error": f"No recording to build on for this melody yet ({audio_path})."}), 404
 
 			try:
 				from_scheme, _, _ = resolve_from_scheme(input_text, form.get("from_scheme", "Auto"))

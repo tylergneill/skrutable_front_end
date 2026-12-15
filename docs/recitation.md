@@ -35,7 +35,14 @@ reciter dropdown; then the API key field at the far right, worded as on the OCR 
 (required)", "Enter your Gemini API key"); a key in .env still stands in
 when it is left empty.
 Generate has Gemini chant the verse in the main text box on the melody of
-the reciter picked in the row above. While it works, a progress bar (an
+the reciter picked in the row above. The melody it follows is not the
+reciter's original, which the player above plays, but Tyler's own
+recording of that reciter's melody, kept under the same file name in
+`assets/melodies/generation/` (`generation/AryA-Madhura-Godbole.mp3` for
+`AryA-Madhura-Godbole.mp3`). Generate is greyed out for a reciter with no
+such recording, or whose recording has no `.pitch.json` yet; new ones show
+up when the page is reloaded after `make recitation-data`, so the set can
+grow one block of recordings at a time. While it works, a progress bar (an
 estimate, as on the OCR page) takes the button's place, and the player
 takes the bar's place when the recitation comes back. Changing the voice or
 the reciter brings Generate back, unless that pair was already made for
@@ -67,10 +74,11 @@ under its own syllables, given its text; both are for working offline.
    as silence; silences of 0.2 s or more split it into sung stretches. This
    is done ahead of time: `make recitation-data` (or `python recitation.py
    [files]`) writes `<name>.pitch.json` beside each MP3 in `assets/melodies`
-   (pitch to 0.1 Hz and loudness to 1 dB every 10 ms, 1.6 MB for all 81
-   recordings), so the server never decodes audio for them. Run it again
-   after adding or replacing a recording; one without a data file is
-   analysed when first used. (Basic Pitch, which Unbraid uses, needs
+   and `assets/melodies/generation` (pitch to 0.1 Hz and loudness to 1 dB
+   every 10 ms, 1.6 MB for all 81 originals), so the server never decodes
+   audio for them. Run it again after adding or replacing a recording: it
+   analyses only recordings that are new or changed since their last
+   analysis (named files are always redone). (Basic Pitch, which Unbraid uses, needs
    TensorFlow < 2.15.1 and won't install on Python 3.14; Harvest is
    monophonic, follows glides, and is the tracker WORLD itself uses.)
 2. **Line up syllables.** The stretches are matched to the meter's long and
