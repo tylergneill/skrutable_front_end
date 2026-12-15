@@ -56,9 +56,9 @@ Under it, three sections open on demand, all filled from the same answer:
   shows both, run together ("GạPạ"), with a dot under the vowel for the
   octave below Sa and over it for the octave above (`shown_svara`).
 
-`/api/recite` still takes an uploaded recording (`recording`) and its text
-(`reference_text`), and `sargam_alignment` in recitation.py writes a
-recording's melody under its syllables, both for working offline.
+`/api/recite` still takes an uploaded recording (`recording`, one whole
+verse), and `sargam_alignment` in recitation.py writes a recording's melody
+under its own syllables, given its text; both are for working offline.
 
 ## How it works (`recitation.py`)
 
@@ -76,19 +76,20 @@ recording's melody under its syllables, both for working offline.
 2. **Line up syllables.** The stretches are matched to the meter's long and
    short syllables by a small dynamic program that puts each pause where a
    steady tempo predicts it (long = 2 beats, short = 1, phrase ends a bit
-   longer). Without the recording's own text, the new verse's scansion is
-   used, which is exact for fixed-pattern meters. A text file beside the
-   recording with the same name (`assets/melodies/upajAti-Madhura-Godbole.txt`
-   next to its `.mp3`), holding the words it sings in any scheme Skrutable
-   detects, makes the cut use its real syllables. When
+   longer). Every recording holds one whole verse, and it is cut by the new
+   verse's scansion, which is exact for fixed-pattern meters. The
+   recording's own text is not used: in a blind test (Dec 2026, four
+   meters, one listener) cutting by it never scored higher, and in
+   fixed-pattern meters it gave the very same audio. A cleaner, steadier
+   recording of the melody helped every time. When
    every line has the same pattern, the lines vote on where the in-line
    pause (yati) falls.
 
    A second cut finds the syllable edges in the audio itself (consonants,
    loudness dips, pauses), as for Gemini's audio in step 5, with pauses
-   preferred at line ends. Without the recording's text, syllables whose
-   length may differ from the new verse's are left free: each line's last,
-   each upajāti line's first, and in anuṣṭubh all but the fifth to seventh.
+   preferred at line ends. Syllables whose length may differ from the new
+   verse's are left free: each line's last, each upajāti line's first, and
+   in anuṣṭubh all but the fifth to seventh.
    The two cuts are then checked against each other with no ground truth:
    chant repeats its tune line by line (all lines alike, or odd and even
    lines alike), so in a right cut each line's syllable pitches correlate

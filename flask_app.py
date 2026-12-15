@@ -1146,8 +1146,8 @@ if RECITATION_ENABLED:
 
 		Form fields: input_text, from_scheme; the recording, either melody_key
 		(the meter's HK label, as the melody player uses it) with reciter, or
-		an uploaded file `recording`; and optionally reference_text (the words
-		the recording sings), voice, api_key (the user's own Gemini key, used
+		an uploaded file `recording` (one whole verse); and optionally voice,
+		api_key (the user's own Gemini key, used
 		for this request only and never stored; GEMINI_API_KEY on the server
 		is the fallback), and action "prompt" to skip Gemini. With no key at
 		all, only the prompt comes back.
@@ -1163,7 +1163,6 @@ if RECITATION_ENABLED:
 		form = request.form
 		action = form.get("action", "recite")
 		input_text = form.get("input_text", "").strip()
-		reference_text = form.get("reference_text", "").strip()
 		upload = request.files.get("recording")
 		if not input_text:
 			return jsonify({"error": "Need a verse in the text box."}), 400
@@ -1179,25 +1178,15 @@ if RECITATION_ENABLED:
 				audio_path = recitation.recording_path("assets", melody_key, reciter)
 				if not os.path.exists(audio_path):
 					return jsonify({"error": f"No recording found at {audio_path}."}), 404
-				# The words the reciter sings, if kept beside the recording
-				# (same name, .txt), so it is cut by its own syllables.
-				text_path = os.path.splitext(audio_path)[0] + ".txt"
-				if not reference_text and os.path.exists(text_path):
-					with open(text_path, encoding="utf-8") as f:
-						reference_text = f.read().strip()
-
-			def scan(text):
-				scheme, _, _ = resolve_from_scheme(text, form.get("from_scheme", "Auto") if text == input_text else "Auto")
-				return scheme, MI.identify_meter(text, from_scheme=scheme)
 
 			try:
-				from_scheme, V = scan(input_text)
+				from_scheme, _, _ = resolve_from_scheme(input_text, form.get("from_scheme", "Auto"))
+				V = MI.identify_meter(input_text, from_scheme=from_scheme)
 				if not (upload and upload.filename):
 					meter_label_hk = T.transliterate(V.meter_label.split(" ")[0], from_scheme="IAST", to_scheme="HK")
 					if meter_label_hk != form.get("melody_key"):
 						return jsonify({"error": f"This verse reads as {V.meter_label}, but the recording is {form.get('melody_key')}."}), 400
-				reference_V = scan(reference_text)[1] if reference_text else None
-				plan = recitation.plan_recitation(V, audio_path, T, reference_V=reference_V)
+				plan = recitation.plan_recitation(V, audio_path, T)
 			except ValueError as e:
 				return jsonify({"error": str(e)}), 422
 
@@ -1238,7 +1227,7 @@ if RECITATION_ENABLED:
 					json.dump({
 						"input_text": input_text, "from_scheme": from_scheme,
 						"melody_key": form.get("melody_key", ""), "reciter": form.get("reciter", ""),
-						"reference_text": reference_text, "voice": form.get("voice") or recitation.DEFAULT_VOICE,
+						"voice": form.get("voice") or recitation.DEFAULT_VOICE,
 					}, f, ensure_ascii=False, indent=1)
 				fixed, fix_notes = recitation.correct_pitch(wav, weights_lines, plan, detail=detail)
 				with open(os.path.join(take, "corrected.wav"), "wb") as f:

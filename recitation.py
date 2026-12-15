@@ -85,11 +85,6 @@ BEATS = {"l": 1.0, "g": 2.0}
 # A syllable just before a pause is stretched by this factor (chanters linger there).
 PHRASE_FINAL_STRETCH = 1.5
 
-# When the recording's own text is not given, the recording is assumed to cover
-# the whole verse, its first half, or its first line, whichever implies a
-# speaking rate closest to this (syllables per second of voiced chanting).
-TYPICAL_SYLLABLES_PER_SECOND = 2.1
-
 # A syllable "glides" when its start and end pitch differ by at least this many semitones.
 # Finding the reciter's own notes: pitches are smoothed with a bell curve this
 # wide (in cents), and a bump in the result counts as a note if it is at least
@@ -129,7 +124,6 @@ class RecitationPlan:
 	style_prompt: str
 	sa_hz: float
 	reference_syllables: list[SyllableSvara]
-	coverage: str  # how much of the verse the recording was taken to cover
 	notes: list[str] = field(default_factory=list)  # diagnostics worth showing the user
 	# The recording's whole pitch line (frame times in s, Hz with NaN where
 	# unsung), so correct_pitch can copy the reciter's actual curve.
@@ -691,41 +685,17 @@ def name_svaras(syllables, sa_hz, scale):
 		s.svara = a if a == b else f"{a}→{b}"
 
 
-def choose_coverage(segments, weights_lines, reference_given):
-	"""
-	Decide how much of the verse the model recording covers.
-
-	With the recording's own text given, it covers exactly that text. Without
-	it, guess between the whole verse, its first half and its first line, by
-	which one implies a chanting rate closest to TYPICAL_SYLLABLES_PER_SECOND.
-
-	Returns (label, the covered lines' weights strings).
-	"""
-	if reference_given:
-		return "text given for it", weights_lines
-	sung_seconds = sum(end - start for start, end in segments)
-	n_lines = len(weights_lines)
-	options = [("whole verse", weights_lines)]
-	if n_lines >= 2 and n_lines % 2 == 0:
-		options.append(("first half-verse", weights_lines[: n_lines // 2]))
-	if n_lines >= 2:
-		options.append(("first line", weights_lines[:1]))
-
-	def rate(option):
-		return sum(len(w) for w in option[1]) / sung_seconds
-
-	return min(options, key=lambda o: abs(rate(o) - TYPICAL_SYLLABLES_PER_SECOND))
-
-
-def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None, meter_label=""):
+def hear_reference(audio_path, weights_lines, sa_hz=None, free=frozenset()):
 	"""
 	Step 1 end to end: syllable-by-syllable svaras of a model recording.
 
-	`weights_lines` is the scansion ("l"/"g" per syllable, one string per line)
-	of the recording's own text if known, otherwise of the new verse, which in
-	a fixed-pattern meter is the same thing. `sa_hz` overrides the guessed Sa.
-	`meter_label` (Skrutable's) says which syllables may differ in length
-	when the recording's own text isn't known (free_syllables).
+	The recording always holds one whole verse. `weights_lines` is a
+	scansion ("l"/"g" per syllable, one string per line) to cut it by:
+	normally the new verse's, which in a fixed-pattern meter is the
+	recording's own. `free` holds the syllable indices whose length may
+	differ in the recording (see free_syllables); leave it empty when
+	`weights_lines` is the recording's own text. `sa_hz` overrides the
+	guessed Sa.
 
 	Two cuts are made, and the one whose lines' tunes agree best is kept
 	(lines_agreement): one shares the time between pauses out by beats
@@ -733,7 +703,7 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None,
 	(cut_by_syllables), preferring pauses at line ends. Neither wins on every
 	recording, and the check needs no knowledge of the recording's text.
 
-	Returns (syllables, sa_hz, coverage label, number of sung stretches,
+	Returns (syllables, sa_hz, number of sung stretches,
 	indices of the syllables a pause follows, (times, f0) pitch track,
 	a note on which cut was kept).
 	"""
@@ -742,24 +712,22 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None,
 	segments = find_sung_segments(times, f0)
 	if not segments:
 		raise ValueError("No chanting found in the recording.")
-	coverage, covered_lines = choose_coverage(segments, weights_lines, reference_given)
-	weights = "".join(covered_lines)
+	weights = "".join(weights_lines)
 	if len(segments) > len(weights):
 		raise ValueError(
 			f"The recording has {len(segments)} sung stretches but only {len(weights)} syllables were expected; "
 			"it may hold more than one verse, or speech before the verse."
 		)
-	by_beats = cut_into_syllables(segments, covered_lines)
-	free = set() if reference_given else free_syllables(covered_lines, meter_label)
+	by_beats = cut_into_syllables(segments, weights_lines)
 	try:
 		by_edges = cut_by_syllables(
-			track, covered_lines,
+			track, weights_lines,
 			line_end_bonus=LINE_END_PAUSE_BONUS, free=free,
 		)
 	except ValueError:
 		by_edges = None
-	score_beats = lines_agreement(times, f0, by_beats[0], covered_lines)
-	score_edges = lines_agreement(times, f0, by_edges[0], covered_lines) if by_edges else float("nan")
+	score_beats = lines_agreement(times, f0, by_beats[0], weights_lines)
+	score_edges = lines_agreement(times, f0, by_edges[0], weights_lines) if by_edges else float("nan")
 	# keep the beats cut unless the edges cut clearly agrees better (NaN never wins)
 	if by_edges and score_edges > score_beats + 0.02:
 		(spans, pause_after), kept = by_edges, "at its own syllable edges"
@@ -773,7 +741,7 @@ def hear_reference(audio_path, weights_lines, reference_given=False, sa_hz=None,
 	scale = find_scale(times, f0, spans)
 	sa_hz = choose_sa(scale, sa_hz)
 	name_svaras(syllables, sa_hz, scale)
-	return syllables, sa_hz, coverage, len(segments), pause_after, (times, f0), cut_note
+	return syllables, sa_hz, len(segments), pause_after, (times, f0), cut_note
 
 
 # --- Step 2: write the style prompt ------------------------------------------
@@ -1116,39 +1084,35 @@ def scansion_lines(V, transliterator):
 	return syllable_lines, weights_lines
 
 
-def plan_recitation(V, audio_path, transliterator, reference_V=None, sa_hz=None):
+def plan_recitation(V, audio_path, transliterator, sa_hz=None):
 	"""
 	Steps 1 and 2: from the new verse's Skrutable result `V` and a model
 	recording of the same meter, the style prompt and what went into it.
 
-	`reference_V` is Skrutable's result for the recording's own text, if known.
-	Without it, the recording is assumed to follow the new verse's scansion,
-	which is exact for fixed-pattern meters and close for anuṣṭubh.
+	The recording is cut by the new verse's own scansion, with the syllables
+	whose length may differ left free. The recording's own text is not used:
+	in a blind test (Dec 2026) cutting by it never improved the result, and
+	in fixed-pattern meters it changes nothing at all.
 	"""
 	syllable_lines, weights_lines = scansion_lines(V, transliterator)
 	notes = []
-	if reference_V is not None:
-		_, ref_weights_lines = scansion_lines(reference_V, transliterator)
-	else:
-		ref_weights_lines = weights_lines
-		notes.append("No text for the recording was given, so it was cut up using this verse's own scansion.")
-	syllables, sa_hz, coverage, n_segments, pause_after, (ref_times, ref_f0), cut_note = hear_reference(
-		audio_path, ref_weights_lines, reference_given=reference_V is not None, sa_hz=sa_hz,
-		meter_label=V.meter_label,
+	syllables, sa_hz, n_segments, pause_after, (ref_times, ref_f0), cut_note = hear_reference(
+		audio_path, weights_lines, sa_hz=sa_hz,
+		free=free_syllables(weights_lines, V.meter_label),
 	)
-	notes.append(f"Took the recording to cover the {coverage}: {len(syllables)} syllables in {n_segments} sung stretches.")
+	notes.append(f"The recording covers the whole verse: {len(syllables)} syllables in {n_segments} sung stretches.")
 	notes.append(cut_note)
 	print(f"[recite] {cut_note}", file=sys.stderr)
 	unvoiced = sum(1 for s in syllables if not s.svara)
 	if unvoiced:
 		notes.append(f"{unvoiced} syllable(s) had no clear pitch and were left without a svara.")
 	# The reciter's in-line pauses (yati), counted within the first line.
-	first = len(ref_weights_lines[0])
+	first = len(weights_lines[0])
 	yati = [i + 1 for i in pause_after if i < first - 1]
 	prompt = build_style_prompt(syllable_lines, weights_lines, yati)
 	return RecitationPlan(
 		style_prompt=prompt, sa_hz=sa_hz, reference_syllables=syllables,
-		coverage=coverage, notes=notes, reference_times=ref_times, reference_f0=ref_f0,
+		notes=notes, reference_times=ref_times, reference_f0=ref_f0,
 		reference_pauses=list(pause_after),
 	)
 
@@ -1225,8 +1189,8 @@ def sargam_alignment(V, audio_path, transliterator, sa_hz=None):
 	long (–) or short (◡), and svaras, with | where the reciter pauses.
 	"""
 	syllable_lines, weights_lines = scansion_lines(V, transliterator)
-	syllables, sa_hz, _, n_segments, pause_after, _track, _cut = hear_reference(
-		audio_path, weights_lines, reference_given=True, sa_hz=sa_hz,
+	syllables, sa_hz, n_segments, pause_after, _track, _cut = hear_reference(
+		audio_path, weights_lines, sa_hz=sa_hz,
 	)
 	text = _sargam_rows(
 		syllable_lines, weights_lines, [s.svara for s in syllables], set(pause_after),
