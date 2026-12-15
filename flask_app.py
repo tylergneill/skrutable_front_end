@@ -151,7 +151,7 @@ def do_identify_meter(input_text, from_scheme, resplit_option, show_weights, sho
 		show_alignment=show_alignment,
 		show_label=True,
 	)
-	short_meter_label = V.meter_label[:V.meter_label.find(' ')]
+	short_meter_label = V.meter_label.split(' ')[0]
 	if short_meter_label in meter_melodies:
 		meter_label_hk = T.transliterate(short_meter_label, from_scheme='IAST', to_scheme='HK')
 		melody_options_list = meter_melodies[short_meter_label]
