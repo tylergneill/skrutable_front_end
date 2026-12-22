@@ -16,7 +16,9 @@ COPY --chown=sanskrit:appgroup assets/videos /app/assets/videos
 # Everything else: small and frequently changed.
 COPY --chown=sanskrit:appgroup assets/css /app/assets/css
 COPY --chown=sanskrit:appgroup assets/js /app/assets/js
-COPY --chown=sanskrit:appgroup assets/favicon.png assets/ui_screenshot.png assets/ui_screenshot_old.png assets/openapi.yaml assets/uploader.json /app/assets/
+# The GCP key (assets/uploader.json) is never copied in: images go to public
+# Docker Hub. On the server it is mounted at runtime (kalpataru-grove scripts/redeploy.sh).
+COPY --chown=sanskrit:appgroup assets/favicon.png assets/ui_screenshot.png assets/ui_screenshot_old.png assets/openapi.yaml /app/assets/
 COPY --chown=sanskrit:appgroup templates /app/templates
 COPY --chown=sanskrit:appgroup ./*.py /app/
 COPY --chown=sanskrit:appgroup ./VERSION /app/
